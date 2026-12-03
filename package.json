@@ -5,7 +5,12 @@
   "type": "module",
   "license": "MIT",
   "keywords": ["pi-package"],
-  "files": ["src/index.ts", "src/command-policy.ts"],
+  "files": [
+    "src/index.ts",
+    "src/command-policy.ts",
+    "src/plan-path.ts",
+    "src/prompt.ts"
+  ],
   "pi": {
     "extensions": ["./src/index.ts"]
   },

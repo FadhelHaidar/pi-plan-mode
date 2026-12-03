@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import planModeExtension, { isPlanDocumentPath, PLAN_MODE_TEXT } from "./index.ts";
+import planModeExtension from "./index.ts";
+import { isPlanDocumentPath } from "./plan-path.ts";
+import { PLAN_MODE_TEXT } from "./prompt.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the mock receives Pi's event/handler union shapes.
 type AnyHandler = (event: any, ctx: any) => any;

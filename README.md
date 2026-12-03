@@ -116,7 +116,12 @@ bun run typecheck  # tsc --noEmit
 node --test .github/scripts/bump-version.test.mjs
 ```
 
-`src/index.ts` contains the mode, the badge, and the guard. `src/command-policy.ts` contains the classifier for `bash` commands.
+| File | Contains |
+|---|---|
+| `src/index.ts` | The wiring: command, shortcut, session state, badge, tool guard |
+| `src/prompt.ts` | The prompt text that tells the agent how to plan |
+| `src/plan-path.ts` | The write boundary: which paths Plan Mode permits |
+| `src/command-policy.ts` | The classifier for `bash` commands |
 
 ## Releases
 
