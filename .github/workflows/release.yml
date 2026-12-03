@@ -1,0 +1,142 @@
+# Release pipeline: Conventional Commits on main select the version, the packed
+# extension goes to a GitHub Release. The npm job stays disabled until the npm
+# trusted publisher is configured (see the publish-npm comment).
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: bump
+        name: Determine the semantic version from Conventional Commits
+        run: node .github/scripts/bump-version.mjs
+
+  package:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Set the release version
+        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Test and typecheck
+        run: |
+          bun test
+          bun run typecheck
+          node --test .github/scripts/bump-version.test.mjs
+
+      - name: Pack the extension
+        run: bun pm pack --filename "$GITHUB_WORKSPACE/pi-plan-mode.tgz"
+
+      - name: Check the packed contents
+        run: |
+          tar -tzf pi-plan-mode.tgz
+          tar -tzf pi-plan-mode.tgz | grep -qx package/src/index.ts
+          tar -tzf pi-plan-mode.tgz | grep -qx package/src/command-policy.ts
+          tar -tzf pi-plan-mode.tgz | grep -qx package/README.md
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-plan-mode
+          path: pi-plan-mode.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [version, package]
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-plan-mode
+          path: release-assets
+          digest-mismatch: error
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ needs.version.outputs.version }}
+          files: release-assets/pi-plan-mode.tgz
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+          make_latest: true
+
+  # Disabled: the package is not on npm yet. To enable it:
+  #   1. Create the package on npmjs.com, or bootstrap the first publish by hand.
+  #   2. Add this workflow as a trusted publisher for the package.
+  #   3. Delete the `if: false` line below.
+  # The job publishes through GitHub OIDC, so it needs no token.
+  publish-npm:
+    needs: [version, package]
+    if: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pi-plan-mode
+          path: release-assets
+          digest-mismatch: error
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@11.5.1
+
+      - name: Publish the versioned package with provenance
+        env:
+          PACKAGE_NAME: '@fadhelhaidar/pi-plan-mode'
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if npm view "$PACKAGE_NAME@$PACKAGE_VERSION" version >/dev/null 2>&1; then
+            echo "npm already has $PACKAGE_NAME@$PACKAGE_VERSION. Skip the publish."
+            exit 0
+          fi
+          npm publish ./release-assets/pi-plan-mode.tgz --access public --provenance
