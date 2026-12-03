@@ -1,0 +1,466 @@
+import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import planModeExtension, { PLAN_MODE_TEXT } from "./index.ts";
+
+// biome-ignore lint/suspicious/noExplicitAny: the mock receives Pi's event/handler union shapes.
+type AnyHandler = (event: any, ctx: any) => any;
+type CommandHandler = (args: string, ctx: any) => any;
+type ShortcutHandler = (ctx: any) => any;
+
+type BranchEntry = Record<string, unknown>;
+
+type Status = { key: string; text: string | undefined };
+
+type HarnessState = {
+	branch: BranchEntry[];
+	confirmAnswer: boolean;
+	hasUI: boolean;
+	branchReads: number;
+	entryReads: number;
+	getActiveToolsCalls: number;
+	setActiveToolsCalls: number;
+};
+
+function planEntry(enabled: unknown): BranchEntry {
+	return { type: "custom", customType: "plan-mode", data: { enabled } };
+}
+
+function createHarness() {
+	const handlers = new Map<string, AnyHandler>();
+	const commands = new Map<string, CommandHandler>();
+	const shortcuts = new Map<string, ShortcutHandler>();
+	const appended: Array<{ customType: string; data: unknown }> = [];
+	const statuses: Status[] = [];
+	const confirmCalls: Array<{ title: string; message: string }> = [];
+
+	const state: HarnessState = {
+		branch: [],
+		confirmAnswer: true,
+		hasUI: true,
+		branchReads: 0,
+		entryReads: 0,
+		getActiveToolsCalls: 0,
+		setActiveToolsCalls: 0,
+	};
+
+	const pi = {
+		on(event: string, handler: AnyHandler) {
+			handlers.set(event, handler);
+			return () => handlers.delete(event);
+		},
+		registerCommand(name: string, options: { handler: CommandHandler }) {
+			commands.set(name, options.handler);
+		},
+		registerShortcut(shortcut: string, options: { handler: ShortcutHandler }) {
+			shortcuts.set(shortcut, options.handler);
+		},
+		appendEntry(customType: string, data?: unknown) {
+			appended.push({ customType, data });
+		},
+		getActiveTools() {
+			state.getActiveToolsCalls += 1;
+			return [];
+		},
+		setActiveTools() {
+			state.setActiveToolsCalls += 1;
+		},
+	} as unknown as ExtensionAPI;
+
+	function createContext(overrides: { hasUI?: boolean } = {}): ExtensionContext {
+		return {
+			ui: {
+				setStatus(key: string, text: string | undefined) {
+					statuses.push({ key, text });
+				},
+				confirm(title: string, message: string) {
+					confirmCalls.push({ title, message });
+					return Promise.resolve(state.confirmAnswer);
+				},
+			},
+			hasUI: overrides.hasUI ?? state.hasUI,
+			sessionManager: {
+				getBranch() {
+					state.branchReads += 1;
+					return state.branch;
+				},
+				getEntries() {
+					state.entryReads += 1;
+					return state.branch;
+				},
+			},
+		} as unknown as ExtensionContext;
+	}
+
+	async function fire(
+		event: string,
+		payload: Record<string, unknown> = {},
+		options: { hasUI?: boolean } = {},
+	): Promise<unknown> {
+		const handler = handlers.get(event);
+		if (handler === undefined) throw new Error(`no handler registered for ${event}`);
+		return await handler({ type: event, ...payload }, createContext(options));
+	}
+
+	async function runCommand(name = "plan"): Promise<unknown> {
+		const handler = commands.get(name);
+		if (handler === undefined) throw new Error(`no command registered: ${name}`);
+		return await handler("", createContext());
+	}
+
+	async function runShortcut(shortcut = "shift+tab"): Promise<unknown> {
+		const handler = shortcuts.get(shortcut);
+		if (handler === undefined) throw new Error(`no shortcut registered: ${shortcut}`);
+		return await handler(createContext());
+	}
+
+	return {
+		pi,
+		state,
+		appended,
+		statuses,
+		confirmCalls,
+		commandNames: () => [...commands.keys()],
+		shortcutNames: () => [...shortcuts.keys()],
+		lastStatus: () => statuses.at(-1),
+		fire,
+		runCommand,
+		runShortcut,
+	};
+}
+
+type Harness = ReturnType<typeof createHarness>;
+
+/** Build a started extension plus the contexts it needs. */
+function setup(branch: BranchEntry[] = []): Harness {
+	const harness = createHarness();
+	harness.state.branch = branch;
+	planModeExtension(harness.pi);
+	return harness;
+}
+
+async function startEnabled(): Promise<Harness> {
+	const harness = setup([planEntry(true)]);
+	await harness.fire("session_start");
+	expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+	return harness;
+}
+
+function toolCall(harness: Harness, toolName: string, input: Record<string, unknown> = {}, options = {}) {
+	return harness.fire("tool_call", { toolName, input }, options);
+}
+
+describe("registration", () => {
+	test("registers the /plan command and the shift+tab shortcut", () => {
+		const harness = setup();
+		expect(harness.commandNames()).toEqual(["plan"]);
+		expect(harness.shortcutNames()).toEqual(["shift+tab"]);
+	});
+
+	test("/plan and shift+tab drive the same toggle", async () => {
+		const harness = setup();
+
+		await harness.runCommand();
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+
+		await harness.runShortcut();
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+
+		expect(harness.appended).toEqual([
+			{ customType: "plan-mode", data: { enabled: true } },
+			{ customType: "plan-mode", data: { enabled: false } },
+		]);
+	});
+});
+
+describe("idle toggles", () => {
+	test("enabling applies at once and persists only { enabled }", async () => {
+		const harness = setup();
+
+		await harness.runCommand();
+
+		expect(harness.statuses).toEqual([{ key: "plan-mode", text: "⏸ PLAN" }]);
+		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: true } }]);
+	});
+
+	test("disabling clears the badge and persists { enabled: false }", async () => {
+		const harness = await startEnabled();
+		harness.appended.length = 0;
+
+		await harness.runCommand();
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: false } }]);
+	});
+});
+
+describe("restore", () => {
+	test("session_start restores the latest plan-mode entry from getBranch()", async () => {
+		const harness = setup([
+			{ type: "message" },
+			{ type: "custom", customType: "someone-else", data: { enabled: false } },
+			planEntry(false),
+			planEntry(true),
+		]);
+
+		await harness.fire("session_start");
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+		expect(harness.state.branchReads).toBe(1);
+		expect(harness.state.entryReads).toBe(0);
+	});
+
+	test("session_start falls back to off without entries", async () => {
+		const harness = setup();
+
+		await harness.fire("session_start");
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+	});
+
+	test("invalid or missing enabled data falls back to off", async () => {
+		const invalid = setup([{ type: "custom", customType: "plan-mode", data: { enabled: "yes" } }]);
+		await invalid.fire("session_start");
+		expect(invalid.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+
+		const missing = setup([{ type: "custom", customType: "plan-mode" }]);
+		await missing.fire("session_start");
+		expect(missing.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+	});
+
+	test("session_tree re-reads the active branch and drops transient state", async () => {
+		const harness = await startEnabled();
+
+		await harness.fire("agent_start");
+		await harness.runCommand(); // queued disable, not applied
+		expect(harness.appended).toEqual([]);
+
+		harness.state.branch = []; // the new branch has no plan-mode entry
+		await harness.fire("session_tree");
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+
+		await harness.fire("agent_end");
+		expect(harness.appended).toEqual([]);
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+	});
+
+	test("a branch that never toggled does not inherit an abandoned branch", async () => {
+		const harness = await startEnabled();
+
+		harness.state.branch = [{ type: "message" }];
+		await harness.fire("session_tree");
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+		expect(await toolCall(harness, "write")).toBeUndefined();
+	});
+});
+
+describe("mid-run toggles", () => {
+	test("a toggle during a run stays queued until agent_end", async () => {
+		const harness = setup();
+
+		await harness.fire("agent_start");
+		await harness.runCommand();
+
+		expect(harness.appended).toEqual([]);
+		expect(harness.statuses).toEqual([]);
+
+		await harness.fire("agent_end");
+
+		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: true } }]);
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+	});
+
+	test("a queued disable applies at agent_end", async () => {
+		const harness = await startEnabled();
+
+		await harness.fire("agent_start");
+		await harness.runCommand();
+		expect(harness.statuses.at(-1)).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+
+		await harness.fire("agent_end");
+
+		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: false } }]);
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
+	});
+
+	test("two cancelling toggles reset the queue and persist nothing", async () => {
+		const harness = setup();
+
+		await harness.fire("agent_start");
+		await harness.runCommand();
+		await harness.runShortcut();
+		await harness.fire("agent_end");
+
+		expect(harness.appended).toEqual([]);
+		expect(harness.statuses).toEqual([]);
+	});
+
+	test("the guard keeps its current value for the rest of the run", async () => {
+		const harness = setup();
+
+		await harness.fire("agent_start");
+		await harness.runCommand(); // queue enable
+		const blocked = await toolCall(harness, "write");
+
+		expect(blocked).toBeUndefined();
+		expect(harness.appended).toEqual([]);
+	});
+});
+
+describe("system prompt", () => {
+	test("enabled sets sections.plan_mode and returns undefined", async () => {
+		const harness = await startEnabled();
+		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+
+		const result = await harness.fire("before_agent_start", event);
+
+		expect(result).toBeUndefined();
+		expect(event.systemPromptOptions.sections).toEqual({ plan_mode: PLAN_MODE_TEXT });
+	});
+
+	test("disabled deletes the section and leaves the rest of the prompt alone", async () => {
+		const harness = setup();
+		const event = {
+			systemPromptOptions: { sections: { plan_mode: "stale", rules: "keep me" } as Record<string, string> },
+		};
+
+		const result = await harness.fire("before_agent_start", event);
+
+		expect(result).toBeUndefined();
+		expect(event.systemPromptOptions.sections).toEqual({ rules: "keep me" });
+	});
+
+	test("disabling after enabling removes the section again", async () => {
+		const harness = setup();
+		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+
+		await harness.runCommand();
+		await harness.fire("before_agent_start", event);
+		expect(event.systemPromptOptions.sections.plan_mode).toBe(PLAN_MODE_TEXT);
+
+		await harness.runCommand();
+		await harness.fire("before_agent_start", event);
+		expect(event.systemPromptOptions.sections).toEqual({});
+	});
+
+	test("creates a missing sections object instead of throwing", async () => {
+		const harness = await startEnabled();
+		const event: { systemPromptOptions: { sections?: Record<string, string> } } = { systemPromptOptions: {} };
+
+		const result = await harness.fire("before_agent_start", event);
+
+		expect(result).toBeUndefined();
+		expect(event.systemPromptOptions.sections).toEqual({ plan_mode: PLAN_MODE_TEXT });
+	});
+});
+
+describe("tool guard", () => {
+	test("blocks write and edit only while enabled", async () => {
+		const harness = setup();
+
+		expect(await toolCall(harness, "write")).toBeUndefined();
+		expect(await toolCall(harness, "edit")).toBeUndefined();
+
+		await harness.runCommand();
+
+		const write = (await toolCall(harness, "write")) as { block: boolean; reason: string; terminate?: boolean };
+		expect(write.block).toBe(true);
+		expect(write.reason).toContain("Plan Mode");
+		expect(write.reason).toContain("/plan");
+		expect(write.terminate).toBeUndefined();
+
+		const edit = (await toolCall(harness, "edit")) as { block: boolean; reason: string };
+		expect(edit.block).toBe(true);
+		expect(edit.reason).toContain("/plan");
+	});
+
+	test("leaves other tools untouched", async () => {
+		const harness = await startEnabled();
+
+		expect(await toolCall(harness, "read", { path: "README.md" })).toBeUndefined();
+		expect(await toolCall(harness, "grep", { pattern: "plan" })).toBeUndefined();
+		expect(await toolCall(harness, "find", { pattern: "*.ts" })).toBeUndefined();
+	});
+
+	test("allows read-only bash without asking", async () => {
+		const harness = await startEnabled();
+
+		expect(await toolCall(harness, "bash", { command: 'git status && rg "plan" src' })).toBeUndefined();
+		expect(harness.confirmCalls).toEqual([]);
+	});
+
+	test("blocks file mutations without asking", async () => {
+		const harness = await startEnabled();
+
+		const blocked = (await toolCall(harness, "bash", { command: "git status && rm generated.ts" })) as {
+			block: boolean;
+			reason: string;
+		};
+
+		expect(blocked.block).toBe(true);
+		expect(blocked.reason).toContain("Plan Mode");
+		expect(blocked.reason).toContain("/plan");
+		expect(harness.confirmCalls).toEqual([]);
+	});
+
+	test("asks before running a command outside the allowlist", async () => {
+		const harness = await startEnabled();
+		harness.state.confirmAnswer = true;
+
+		const result = await toolCall(harness, "bash", { command: "npm test" });
+
+		expect(result).toBeUndefined();
+		expect(harness.confirmCalls).toEqual([{ title: "Plan Mode: Allow command?", message: "npm test" }]);
+	});
+
+	test("blocks when the user denies the confirmation", async () => {
+		const harness = await startEnabled();
+		harness.state.confirmAnswer = false;
+
+		const blocked = (await toolCall(harness, "bash", { command: "npm test" })) as { block: boolean; reason: string };
+
+		expect(blocked.block).toBe(true);
+		expect(blocked.reason).toContain("did not approve");
+		expect(harness.confirmCalls).toHaveLength(1);
+	});
+
+	test("blocks confirmation-required commands when no UI is available", async () => {
+		const harness = await startEnabled();
+
+		const blocked = (await toolCall(harness, "bash", { command: "npm test" }, { hasUI: false })) as {
+			block: boolean;
+			reason: string;
+		};
+
+		expect(blocked.block).toBe(true);
+		expect(blocked.reason).toContain("no UI");
+		expect(harness.confirmCalls).toEqual([]);
+	});
+
+	test("bash is unguarded while Plan Mode is off", async () => {
+		const harness = setup();
+
+		expect(await toolCall(harness, "bash", { command: "rm generated.ts" })).toBeUndefined();
+		expect(harness.confirmCalls).toEqual([]);
+	});
+});
+
+describe("prompt cache preservation", () => {
+	test("no transition touches the active tool list", async () => {
+		const harness = setup();
+
+		await harness.runCommand();
+		await harness.fire("before_agent_start", { systemPromptOptions: { sections: {} } });
+		await toolCall(harness, "bash", { command: "ls" });
+		await harness.fire("agent_start");
+		await harness.runCommand();
+		await harness.fire("agent_end");
+		await harness.fire("session_tree");
+		await harness.fire("session_start");
+
+		expect(harness.state.getActiveToolsCalls).toBe(0);
+		expect(harness.state.setActiveToolsCalls).toBe(0);
+	});
+});

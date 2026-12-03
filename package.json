@@ -1,0 +1,22 @@
+{
+  "name": "@fadhelhaidar/pi-plan-mode",
+  "version": "0.1.0",
+  "description": "Minimal read-only Plan Mode for the Pi coding agent",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.0",
+    "typescript": "^5.9.3"
+  }
+}
