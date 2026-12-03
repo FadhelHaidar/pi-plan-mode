@@ -23,7 +23,7 @@ export const PLAN_MODE_TEXT = `Plan Mode is active. You are planning, not implem
 - Ask clarifying questions when the request is ambiguous or a decision changes the design.
 - Produce a concrete, actionable implementation plan: name the files, functions, and order of changes.
 - Do not modify files and do not execute the plan until the user leaves Plan Mode with /plan.
-- The write and edit tools are blocked. Bash is restricted by a read-only policy: a short allowlist runs without asking, commands that can modify files are blocked, and anything unrecognized needs the user's confirmation.`;
+- The write and edit tools are blocked. Bash commands that write to the filesystem are blocked too: file-writing redirections and known mutating commands. Everything else runs without asking.`;
 
 export default function planModeExtension(pi: ExtensionAPI): void {
 	let enabled = false;
@@ -130,30 +130,12 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 
 		const { command } = event.input as { command?: unknown };
 		const text = typeof command === "string" ? command : "";
-		const verdict = classifyCommand(text);
 
-		if (verdict === "allow") return;
-
-		if (verdict === "block") {
-			return {
-				block: true,
-				reason: `Plan Mode blocked this command because it can modify files. Run /plan to leave Plan Mode first.\nCommand: ${text}`,
-			};
-		}
-
-		if (!ctx.hasUI) {
-			return {
-				block: true,
-				reason: `Plan Mode cannot ask for confirmation because no UI is available. Run /plan to leave Plan Mode first.\nCommand: ${text}`,
-			};
-		}
-
-		const approved = await ctx.ui.confirm("Plan Mode: Allow command?", text);
-		if (approved) return;
+		if (classifyCommand(text) === "allow") return;
 
 		return {
 			block: true,
-			reason: `Plan Mode blocked this command: the user did not approve it.\nCommand: ${text}`,
+			reason: `Plan Mode blocked this command because it writes to the filesystem. Run /plan to leave Plan Mode first.\nCommand: ${text}`,
 		};
 	});
 }

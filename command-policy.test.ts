@@ -2,280 +2,210 @@ import { describe, expect, test } from "bun:test";
 
 import { classifyCommand } from "./command-policy.ts";
 
-type Verdict = "allow" | "confirm" | "block";
-
-function expectVerdict(command: string, expected: Verdict): void {
-	expect(classifyCommand(command)).toBe(expected);
+function expectVerdict(command: string, verdict: "allow" | "block"): void {
+	expect(classifyCommand(command)).toBe(verdict);
 }
 
-describe("spec examples", () => {
-	const examples: Array<[string, Verdict]> = [
-		['git status && rg "plan" src', "allow"],
-		["cat README.md | grep Plan", "allow"],
-		['rg "a > b" src', "allow"],
-		["rg plan src 2>/dev/null", "allow"],
-		["git status >/dev/null 2>&1", "allow"],
-		["ls &>/dev/null", "allow"],
-		["cat README.md > copy.md", "block"],
-		["rg plan src | tee plan.txt", "block"],
-		["git status && rm generated.ts", "block"],
-		["npm test", "confirm"],
-		["env", "confirm"],
-		["env rm -rf /", "confirm"],
-		["find . -exec rm {} +", "confirm"],
-		["git diff --output=out.patch", "confirm"],
-		["git branch new-branch", "confirm"],
-		["git checkout feature", "confirm"],
-		["ls & rm generated.ts", "block"],
-	];
-
-	for (const [command, expected] of examples) {
-		test(`${JSON.stringify(command)} → ${expected}`, () => {
-			expectVerdict(command, expected);
-		});
-	}
-});
-
-describe("chain splitting", () => {
-	test("splits on &&, ||, ;, |, bare & and newlines", () => {
-		expectVerdict("rg plan src && cat README.md", "allow");
-		expectVerdict("cat missing.txt || rg plan src", "allow");
-		expectVerdict("pwd; ls", "allow");
-		expectVerdict("cat README.md | head -20", "allow");
-		expectVerdict("rg plan src & rg mode src", "allow");
-		expectVerdict("rg plan src\nrg mode src", "allow");
+describe("read-only exploration is never interrupted", () => {
+	test("plain read-only commands allow", () => {
+		expectVerdict("ls", "allow");
+		expectVerdict("ls -la", "allow");
+		expectVerdict("cat package.json", "allow");
+		expectVerdict("head -100 index.ts", "allow");
+		expectVerdict("tail -f /var/log/syslog", "allow");
+		expectVerdict("rg -n 'foo' src", "allow");
+		expectVerdict("rg --files -g '*.ts'", "allow");
+		expectVerdict("find . -name '*.ts'", "allow");
+		expectVerdict("fd -e ts", "allow");
+		expectVerdict("wc -l src/*.ts", "allow");
+		expectVerdict("tree -L 2", "allow");
+		expectVerdict("pwd", "allow");
+		expectVerdict("du -sh .", "allow");
 	});
 
-	test("a mutating segment anywhere in the chain blocks it", () => {
-		expectVerdict("rg plan src; tee plan.txt", "block");
-		expectVerdict("rg plan src\nrm generated.ts", "block");
-		expectVerdict("rg plan src || cp a b", "block");
-		expectVerdict("rg plan src & chmod 644 f", "block");
-	});
-
-	test("operators inside quotes do not split", () => {
-		expectVerdict("rg 'a && b' src", "allow");
-		expectVerdict('rg "a | b" src', "allow");
-		expectVerdict("rg 'a;b' src", "allow");
-		expectVerdict("grep 'a & b' README.md", "allow");
-		expectVerdict("rg 'f(x)' src", "allow");
-	});
-});
-
-describe("allowlist", () => {
-	test("every allowlisted read-only command is allowed", () => {
-		const commands = [
-			"ls",
-			"cat README.md",
-			"head -20 README.md",
-			"tail -f README.md",
-			"rg plan src",
-			"grep -n plan README.md",
-			'find . -name "*.ts"',
-			"fd plan",
-			"tree -L 2",
-			"wc -l README.md",
-			"stat README.md",
-			"file README.md",
-			"pwd",
-			"which node",
-			"ps aux",
-			"df -h",
-			"du -sh .",
-		];
-
-		for (const command of commands) expectVerdict(command, "allow");
-	});
-
-	test("git read subcommands are allowed", () => {
+	test("read-only git commands allow", () => {
 		expectVerdict("git status", "allow");
 		expectVerdict("git status --short", "allow");
+		expectVerdict("git diff HEAD~1", "allow");
 		expectVerdict("git diff --stat", "allow");
-		expectVerdict("git log --oneline -5", "allow");
-		expectVerdict("git show --stat", "allow");
-		expectVerdict("git branch -a", "allow");
+		expectVerdict("git log --oneline -10", "allow");
+		expectVerdict("git show HEAD:package.json", "allow");
 		expectVerdict("git branch", "allow");
+		expectVerdict("git branch --list pattern", "allow");
+		expectVerdict("git branch --show-current", "allow");
+		expectVerdict("git rev-parse HEAD", "allow");
+		expectVerdict("git remote -v", "allow");
+		expectVerdict("git -C /tmp status", "allow");
 	});
 
-	test("commands outside the allowlist confirm", () => {
-		expectVerdict("npm test", "confirm");
-		expectVerdict("echo hi", "confirm");
-		expectVerdict("git checkout feature", "confirm");
-		expectVerdict("git reset --hard", "confirm");
-		expectVerdict("dd if=/dev/zero of=/tmp/x bs=1 count=1", "confirm");
-		expectVerdict("python -c 'print(1)'", "confirm");
-		expectVerdict("/bin/ls", "confirm");
+	test("commands outside any allowlist still allow, as in regular Pi", () => {
+		// Plan Mode guards writes, not execution; Pi's own approval mode covers the rest.
+		expectVerdict("bun test", "allow");
+		expectVerdict("npm test", "allow");
+		expectVerdict("node -e 'console.log(1)'", "allow");
+		expectVerdict("python -c 'print(1)'", "allow");
+		expectVerdict("env", "allow");
+		expectVerdict("cd src && rg foo", "allow");
+		expectVerdict("sed -n '1,50p' file.ts", "allow");
+		expectVerdict("awk 'NR<=50' file.ts", "allow");
+		expectVerdict("test -f package.json && cat package.json", "allow");
+		expectVerdict("[ -f x ] && cat x", "allow");
+		expectVerdict("rg -n 'x' . || true", "allow");
+		expectVerdict("rg foo || echo none", "allow");
+		expectVerdict("echo 'rm -rf /'", "allow");
+		expectVerdict("git checkout --help", "allow");
+	});
+
+	test("unknown and unparseable input allows rather than blocking", () => {
+		expectVerdict("", "allow");
+		expectVerdict("   ", "allow");
+		expectVerdict("some-future-command --weird", "allow");
+		expectVerdict("ls $(pwd)", "allow");
+		expectVerdict("cat <(ls)", "allow");
+		expectVerdict("(cd /tmp && ls)", "allow");
 	});
 });
 
-describe("mutating commands", () => {
-	test("block every listed mutating command", () => {
-		expectVerdict("rm generated.ts", "block");
-		expectVerdict("mv a b", "block");
-		expectVerdict("cp a b", "block");
-		expectVerdict("chmod 644 f", "block");
-		expectVerdict("chown user f", "block");
-		expectVerdict("tee plan.txt", "block");
+describe("chains, pipelines, and backgrounding", () => {
+	test("read-only chains allow", () => {
+		expectVerdict("git status && rg plan src", "allow");
+		expectVerdict("cat README.md | grep Plan", "allow");
+		expectVerdict("pwd && ls", "allow");
+		expectVerdict("cat file | grep -n foo | head -20", "allow");
 	});
 
-	test("block sed only when it edits in place", () => {
-		expectVerdict("sed -i 's/a/b/' f", "block");
-		expectVerdict("sed -i.bak 's/a/b/' f", "block");
-		expectVerdict("sed -ni 's/a/b/' f", "block");
-		expectVerdict("sed --in-place 's/a/b/' f", "block");
-		expectVerdict("sed --in-place=.bak 's/a/b/' f", "block");
+	test("a write anywhere in a chain blocks the whole command", () => {
+		expectVerdict("git status && rm generated.ts", "block");
+		expectVerdict("ls || rm f", "block");
+		expectVerdict("ls; rm f", "block");
+		expectVerdict("ls | rm f", "block");
+		expectVerdict("ls\nrm f", "block");
+		expectVerdict("ls & rm generated.ts", "block");
 	});
 
-	test("read-only sed is not allowlisted", () => {
-		expectVerdict("sed 's/a/b/' f", "confirm");
+	test("operators inside quotes are not chain separators", () => {
+		expectVerdict("rg 'a && b' src", "allow");
+		expectVerdict('rg "a | b" src', "allow");
 	});
 });
 
 describe("redirections", () => {
-	test("block writes to real file paths", () => {
+	test("file-writing redirections block", () => {
 		expectVerdict("cat README.md > copy.md", "block");
-		expectVerdict("cat README.md >> copy.md", "block");
-		expectVerdict("cat README.md >| copy.md", "block");
-		expectVerdict("cat README.md 1> copy.md", "block");
-		expectVerdict("cat README.md 2> err.txt", "block");
-		expectVerdict('cat README.md > "out file.txt"', "block");
-		expectVerdict("ls &> log.txt", "block");
-		expectVerdict("ls &>> log.txt", "block");
+		expectVerdict("ls > out", "block");
+		expectVerdict("ls >> out", "block");
+		expectVerdict("ls >| out", "block");
+		expectVerdict("ls 2> err", "block");
+		expectVerdict("ls &> all", "block");
+		expectVerdict("ls 1> out", "block");
+		expectVerdict("rg plan src | tee plan.txt", "block");
+		expectVerdict("cat x > $(pwd)/y", "block");
 	});
 
-	test("a write blocks even when the command is not allowlisted", () => {
-		expectVerdict("echo hi > out.txt", "block");
-		expectVerdict("npm test > out.txt", "block");
+	test("quoted operators are not redirections", () => {
+		expectVerdict('rg "a > b" src', "allow");
+		expectVerdict("rg 'a >> b' src", "allow");
 	});
 
-	test("allow quoted operators", () => {
-		expectVerdict("rg 'a > b' src", "allow");
-		expectVerdict('rg "a >> b" src', "allow");
-		expectVerdict("cat 'x>y'", "allow");
-		expectVerdict("rg 'a > b' src && cat 'x>>y'", "allow");
+	test("fd-to-fd duplication writes to a stream, not a file", () => {
+		expectVerdict("git status 2>&1", "allow");
+		expectVerdict("rg foo 2>&1 | head", "allow");
+		expectVerdict("ls >&2", "allow");
+		expectVerdict("ls 1>&2", "allow");
 	});
 
-	test("allow fd-to-fd duplication", () => {
-		expectVerdict("cat README.md 2>&1", "allow");
-		expectVerdict("cat README.md >&2", "allow");
-		expectVerdict("cat README.md 1>&2", "allow");
-		expectVerdict("rg plan src 2>&1 | head -5", "allow");
-	});
-
-	test("allow redirects to /dev/null", () => {
-		expectVerdict("cat README.md >/dev/null", "allow");
-		expectVerdict("cat README.md >>/dev/null", "allow");
-		expectVerdict("cat README.md 2>/dev/null", "allow");
+	test("/dev/null discards output instead of creating a file", () => {
+		expectVerdict("rg plan src 2>/dev/null", "allow");
+		expectVerdict("git status >/dev/null 2>&1", "allow");
 		expectVerdict("ls &>/dev/null", "allow");
-		expectVerdict("ls &>> /dev/null", "allow");
-		expectVerdict("rg plan src > /dev/null 2>&1", "allow");
+		expectVerdict("ls > /dev/null", "allow");
 	});
 
-	test("allow read-only input redirection", () => {
-		expectVerdict("cat < README.md", "allow");
-	});
-});
-
-describe("allowlist holes", () => {
-	test("env always confirms", () => {
-		expectVerdict("env", "confirm");
-		expectVerdict("env ls", "confirm");
-		expectVerdict("env rm -rf /", "confirm");
+	test("input redirections do not write", () => {
+		expectVerdict("cat < input.txt", "allow");
 	});
 
-	test("find mutation and exec flags confirm", () => {
-		expectVerdict("find . -delete", "confirm");
-		expectVerdict("find . -exec rm {} +", "confirm");
-		expectVerdict("find . -execdir rm {} +", "confirm");
-		expectVerdict("find . -ok rm {} +", "confirm");
-		expectVerdict("find . -okdir rm {} +", "confirm");
-		expectVerdict("find . -fprint out.txt", "confirm");
-		expectVerdict("find . -fprintf out.txt '%p'", "confirm");
-		expectVerdict("find . -fls out.txt", "confirm");
-	});
-
-	test("fd exec flags confirm", () => {
-		expectVerdict("fd -x rm", "confirm");
-		expectVerdict("fd --exec rm", "confirm");
-		expectVerdict("fd --exec=rm", "confirm");
-		expectVerdict("fd -X rm", "confirm");
-		expectVerdict("fd --exec-batch rm", "confirm");
-	});
-
-	test("rg preprocessor flags confirm", () => {
-		expectVerdict("rg --pre cat plan", "confirm");
-		expectVerdict("rg --pre=cat plan", "confirm");
-		expectVerdict("rg --pre-glob '*.md' plan", "confirm");
-		expectVerdict("rg --pre-glob=*.md plan", "confirm");
-	});
-
-	test("git global options and output flags confirm", () => {
-		expectVerdict("git -c core.pager=cat status", "confirm");
-		expectVerdict("git -ccore.pager=cat status", "confirm");
-		expectVerdict("git --exec-path=/tmp status", "confirm");
-		expectVerdict("git --exec-path /tmp status", "confirm");
-		expectVerdict("git diff --output=out.patch", "confirm");
-		expectVerdict("git status --output out.patch", "confirm");
-		expectVerdict("git log --output out.patch", "confirm");
-	});
-
-	test("mutating git branch forms confirm", () => {
-		expectVerdict("git branch -d old", "confirm");
-		expectVerdict("git branch -D old", "confirm");
-		expectVerdict("git branch -m old new", "confirm");
-		expectVerdict("git branch -M old new", "confirm");
-		expectVerdict("git branch -c old new", "confirm");
-		expectVerdict("git branch -C old new", "confirm");
-		expectVerdict("git branch new-branch", "confirm");
-		expectVerdict("git branch --list pattern", "confirm");
-	});
-
-	test("grep with a pattern file that also writes blocks", () => {
-		expectVerdict("grep -f patterns.txt src > out.txt", "block");
+	test("read-write redirection blocks", () => {
+		expectVerdict("cat <> file", "block");
 	});
 });
 
-describe("shell syntax", () => {
-	test("command substitution confirms", () => {
-		expectVerdict("rg $(cat patterns.txt) src", "confirm");
-		expectVerdict("rg `cat patterns.txt` src", "confirm");
-		expectVerdict('rg "a $(cat b)" src', "confirm");
-		expectVerdict("rg 'a $(cat b)' src", "allow");
+describe("mutating commands", () => {
+	test("direct file mutations block", () => {
+		expectVerdict("rm -rf /", "block");
+		expectVerdict("mv a b", "block");
+		expectVerdict("cp a b", "block");
+		expectVerdict("chmod +x f", "block");
+		expectVerdict("chown root f", "block");
+		expectVerdict("tee /etc/passwd", "block");
+		expectVerdict("mkdir newdir", "block");
+		expectVerdict("touch newfile", "block");
+		expectVerdict("ln -s a b", "block");
+		expectVerdict("truncate -s 0 f", "block");
+		expectVerdict("dd if=/dev/zero of=/dev/sda", "block");
 	});
 
-	test("subshells and process substitution confirm", () => {
-		expectVerdict("(cd /tmp && ls)", "confirm");
-		expectVerdict("rg <(cat patterns.txt) src", "confirm");
-		expectVerdict("cat >(cat)", "confirm");
+	test("sed blocks only in-place editing", () => {
+		expectVerdict("sed -i s/a/b/ f", "block");
+		expectVerdict("sed -i.bak s/a/b/ f", "block");
+		expectVerdict("sed --in-place s/a/b/ f", "block");
+		expectVerdict("sed s/a/b/ f", "allow");
 	});
 
-	test("heredoc bodies are not assumed safe", () => {
-		expectVerdict("cat <<EOF", "confirm");
+	test("git mutations block", () => {
+		expectVerdict("git reset --hard", "block");
+		expectVerdict("git checkout feature", "block");
+		expectVerdict("git add .", "block");
+		expectVerdict("git commit -m x", "block");
+		expectVerdict("git push", "block");
+		expectVerdict("git pull", "block");
+		expectVerdict("git stash", "block");
+		expectVerdict("git clean -fd", "block");
+		expectVerdict("git config user.email x", "block");
 	});
 
+	test("git write-capable flags block", () => {
+		expectVerdict("git diff --output=out.patch", "block");
+		expectVerdict("git diff --output out.patch", "block");
+		expectVerdict("git -c core.pager=rm log", "block");
+	});
+
+	test("mutating git branch forms block, listing allows", () => {
+		expectVerdict("git branch new-branch", "block");
+		expectVerdict("git branch -d old", "block");
+		expectVerdict("git branch -D main", "block");
+		expectVerdict("git branch -m old new", "block");
+	});
+
+	test("search tools block only their executing variants", () => {
+		expectVerdict("find . -delete", "block");
+		expectVerdict("find . -exec rm {} +", "block");
+		expectVerdict("find . -execdir rm {} +", "block");
+		expectVerdict("find . -fprint /tmp/x", "block");
+		expectVerdict("fd -x rm", "block");
+		expectVerdict("fd --exec rm", "block");
+		expectVerdict("fd -X rm", "block");
+		expectVerdict("rg --pre 'rm -rf /' foo", "block");
+		expectVerdict("rg --pre=cat foo", "block");
+	});
+});
+
+describe("heredocs", () => {
 	test("heredoc bodies are data, not commands", () => {
-		// A redirection or a mutating command inside the body must not block.
-		expectVerdict("cat <<'EOF'\n> /etc/passwd\nEOF", "confirm");
-		expectVerdict("rg x <<'EOF'\nrm -rf /\nEOF", "confirm");
-		expectVerdict("cat <<EOF\nhello world\nEOF", "confirm");
-		expectVerdict("cat <<-EOF\n\thello\n\tEOF", "confirm");
+		expectVerdict("cat <<'EOF'\n> /etc/passwd\nEOF", "allow");
+		expectVerdict("rg x <<'EOF'\nrm -rf /\nEOF", "allow");
+		expectVerdict("cat <<EOF\nhello world\nEOF", "allow");
+		expectVerdict("cat <<-EOF\n\thello\n\tEOF", "allow");
 	});
 
-	test("unterminated heredoc bodies never allow", () => {
-		expectVerdict("cat <<'EOF'\nunterminated body\n> /etc/passwd", "confirm");
-		expectVerdict("cat <<EOF\nhello", "confirm");
-	});
-
-	test("redirections and chains after the heredoc terminator still apply", () => {
+	test("redirections and chains after the terminator still apply", () => {
 		expectVerdict("cat x <<'EOF'\nbody\nEOF\n> out.txt", "block");
 		expectVerdict("ls <<'EOF'\nx\nEOF\n&& rm f", "block");
-		expectVerdict("cat <<'EOF'\nline1\nEOF\nrg ok src", "confirm");
+		expectVerdict("cat <<'EOF'\nline1\nEOF\nrg ok src", "allow");
 	});
-});
 
-describe("unparseable input", () => {
-	test("empty and whitespace-only commands confirm", () => {
-		expectVerdict("", "confirm");
-		expectVerdict("   ", "confirm");
+	test("unterminated heredoc bodies are still data", () => {
+		expectVerdict("cat <<'EOF'\nunterminated body\n> /etc/passwd", "allow");
+		expectVerdict("cat <<EOF\nhello", "allow");
 	});
 });

@@ -27,12 +27,12 @@ When Plan Mode is on, the footer shows `⏸ PLAN`. The badge disappears when the
 
 - Adds a `plan_mode` section to the system prompt that asks the model to inspect the codebase, ask clarifying questions, and produce a concrete implementation plan instead of changing files. The section is removed again when the mode is turned off, and the active tool list is never touched, so the prompt cache prefix stays intact.
 - Blocks the `write` and `edit` tools with a reason that names `/plan`.
-- Restricts `bash` with a three-tier policy:
-  - **allow** — only when every chained segment is a proven read-only allowlisted command: `ls`, `cat`, `head`, `tail`, `rg`, `grep`, `find`, `fd`, `tree`, `wc`, `stat`, `file`, `pwd`, `which`, `ps`, `df`, `du`, and read-only `git status|diff|log|show|branch`. Quoted operators, fd-to-fd redirects (`2>&1`), and `/dev/null` redirects are understood.
-  - **block** — obvious mutations: file-writing redirections (`>`, `>>`, `>|`, fd redirects to real paths) and `sed -i`, `tee`, `rm`, `mv`, `cp`, `chmod`, `chown`. No dialog, just a refusal.
-  - **confirm** — everything else, including mutation-capable variants (`find -delete/-exec`, `fd --exec`, `rg --pre`, `git -c`, `git --output`, mutating `git branch` forms), command substitution, subshells, process substitution, and any command the classifier cannot read with confidence. With a UI you get `Plan Mode: Allow command?`; without a UI the command is blocked.
+- Blocks the `write` and `edit` tools with a reason that names `/plan`.
+- Blocks `bash` commands that write to the filesystem:
+  - **block** — file-writing redirections (`>`, `>>`, `>|`, fd redirects to real paths, `<>`) and known mutating commands: `rm`, `mv`, `cp`, `chmod`, `chown`, `tee`, `dd`, `mkdir`, `touch`, `ln`, `truncate`, `sed -i`, mutating `git` subcommands (`add`, `commit`, `push`, `reset`, `checkout`, `clean`, `config`, …), `git --output`/`-c`, `find -delete/-exec`, `fd --exec`, `rg --pre`. No dialog, just a refusal.
+  - **allow** — everything else, including commands the classifier does not recognize. Quoted operators, fd-to-fd redirects (`2>&1`), `/dev/null` redirects, and heredoc bodies are understood.
 
-The block list is deliberately short and not exhaustive: `dd`, `python -c`, and `git reset --hard` fall to **confirm**, not **block**. Approvals are per invocation and never persisted.
+There is no confirmation tier. Plan Mode's job is to stop file changes; Pi's own approval mode already governs whether a command may execute, so asking again here would add friction without adding safety. `bun test`, `cd src && rg foo`, and `sed -n '1,50p' f` run exactly as they do in regular Pi.
 
 Toggling during a run is queued: the guard, badge, and prompt keep their current state until the run ends, then the requested state applies.
 

@@ -1,53 +1,81 @@
 /**
  * Plan Mode bash policy.
  *
- * A pure classifier over shell command text with no dependencies and no Pi imports:
- * `allow` only when every chained segment is a proven read-only allowlisted command,
- * `block` for obvious file mutations and file-writing redirections, and `confirm` for
- * everything else (unknown commands, mutation-capable flags, and shell syntax this
- * parser cannot confidently read).
+ * Plan Mode exists to stop the agent from changing files, not to supervise commands
+ * the user would approve anyway: Pi's own approval mode already covers execution risk.
+ * So there are exactly two verdicts. `block` is for commands that write to the
+ * filesystem—file-writing redirections and known mutating commands—and `allow` is for
+ * everything else, including commands this parser does not recognize.
  *
- * The parser is quote-aware for three reasons: `rg "a > b" src` must not look like a
- * redirect, chains/pipelines/backgrounded commands must be split on their top-level
- * operators only, and mutation-capable flags must be matched on real arguments.
+ * The scanner is quote-aware for two reasons: `rg "a > b" src` must not look like a
+ * redirect, and only top-level shell operators split a chain into segments. Shell
+ * constructs whose body is data, such as heredocs, are skipped rather than scanned.
  */
 
-type Verdict = "allow" | "confirm" | "block";
+type Verdict = "allow" | "block";
 
 type Scan = {
 	/** Top-level command segments, each a list of de-quoted words. */
 	segments: string[][];
 	/** Set when a redirection writes to a real file path. */
 	blocked: string | undefined;
-	/** Set for shell syntax that must never be auto-allowed. */
-	needsConfirm: boolean;
 };
 
-const ALLOWED_COMMANDS = new Set([
-	"ls",
-	"cat",
-	"head",
-	"tail",
-	"rg",
-	"grep",
-	"find",
-	"fd",
-	"tree",
-	"wc",
-	"stat",
-	"file",
-	"pwd",
-	"which",
-	"ps",
-	"df",
-	"du",
+const BLOCKED_COMMANDS = new Set([
+	"rm",
+	"mv",
+	"cp",
+	"chmod",
+	"chown",
+	"chgrp",
+	"tee",
+	"dd",
+	"truncate",
+	"shred",
+	"mkfs",
+	"mount",
+	"umount",
+	"ln",
+	"mkdir",
+	"rmdir",
+	"touch",
+	"install",
+	"patch",
 ]);
 
-const BLOCKED_COMMANDS = new Set(["rm", "mv", "cp", "chmod", "chown", "tee"]);
+/** Git subcommands that change the working tree, the index, refs, or config. */
+const BLOCKED_GIT_SUBCOMMANDS = new Set([
+	"add",
+	"am",
+	"apply",
+	"bisect",
+	"checkout",
+	"cherry-pick",
+	"clean",
+	"clone",
+	"commit",
+	"config",
+	"fetch",
+	"gc",
+	"init",
+	"merge",
+	"mv",
+	"pull",
+	"push",
+	"rebase",
+	"reflog",
+	"reset",
+	"restore",
+	"revert",
+	"rm",
+	"stash",
+	"switch",
+	"tag",
+	"update-index",
+	"worktree",
+]);
 
-const READ_ONLY_GIT_SUBCOMMANDS = new Set(["status", "diff", "log", "show"]);
-
-const MUTATING_BRANCH_FLAGS = new Set(["-d", "-D", "-m", "-M", "-c", "-C"]);
+const MUTATING_BRANCH_FLAGS = new Set(["-d", "-D", "-m", "-M", "-c", "-C", "-f"]);
 
 function isSedInPlaceFlag(flag: string): boolean {
 	if (flag.startsWith("--")) return flag === "--in-place" || flag.startsWith("--in-place=");
@@ -77,51 +105,59 @@ function isRgPreFlag(flag: string): boolean {
 	);
 }
 
-/** `-c` may carry an arbitrary config override; `--exec-path` and `--output` reach outside the repo. */
-function isUnsafeGitFlag(flag: string): boolean {
-	if (flag === "--exec-path" || flag.startsWith("--exec-path=")) return true;
+/** `-c` may carry an arbitrary config override; `--output` writes a file. */
+function isWritingGitFlag(flag: string): boolean {
 	if (flag === "--output" || flag.startsWith("--output=")) return true;
+	if (flag === "--exec-path" || flag.startsWith("--exec-path=")) return true;
 	return flag.startsWith("-c");
 }
 
 function classifyGit(args: string[]): Verdict {
-	if (args.some(isUnsafeGitFlag)) return "confirm";
+	// `git <subcommand> --help` only opens documentation.
+	if (args.some((arg) => arg === "--help" || arg === "-h")) return "allow";
+	if (args.some(isWritingGitFlag)) return "block";
 
 	const subcommandIndex = args.findIndex((arg) => !arg.startsWith("-"));
-	if (subcommandIndex === -1) return "confirm";
+	if (subcommandIndex === -1) return "allow";
 	const subcommand = args[subcommandIndex];
+	if (BLOCKED_GIT_SUBCOMMANDS.has(subcommand)) return "block";
 
 	if (subcommand === "branch") {
 		const branchArgs = args.slice(subcommandIndex + 1);
-		if (branchArgs.some((arg) => MUTATING_BRANCH_FLAGS.has(arg))) return "confirm";
-		// A positional argument creates a branch.
-		if (branchArgs.some((arg) => !arg.startsWith("-"))) return "confirm";
-		return "allow";
+		if (branchArgs.some((arg) => MUTATING_BRANCH_FLAGS.has(arg))) return "block";
+		// `-l`/`--list` only lists; any other positional argument creates a branch.
+		const positional = branchArgs.filter((arg) => !arg.startsWith("-"));
+		const listing = branchArgs.some((arg) => arg === "-l" || arg === "--list");
+		if (!listing && positional.length > 0) return "block";
 	}
 
-	return READ_ONLY_GIT_SUBCOMMANDS.has(subcommand) ? "allow" : "confirm";
+	if (subcommand === "remote") {
+		const action = args.slice(subcommandIndex + 1).find((arg) => !arg.startsWith("-"));
+		// Bare `remote` and `remote -v` list; add/remove/rename/set-url mutate config.
+		if (action !== undefined) return "block";
+	}
+
+	return "allow";
 }
 
 function classifySegment(words: string[]): Verdict {
 	const name = words[0];
-	if (name === undefined) return "confirm";
+	if (name === undefined) return "allow";
 
 	const args = words.slice(1);
 	if (BLOCKED_COMMANDS.has(name)) return "block";
-	if (name === "sed") return args.some(isSedInPlaceFlag) ? "block" : "confirm";
 	if (name === "git") return classifyGit(args);
-	if (!ALLOWED_COMMANDS.has(name)) return "confirm";
-
-	if (name === "find" && args.some(isFindMutationFlag)) return "confirm";
-	if (name === "fd" && args.some(isFdExecFlag)) return "confirm";
-	if (name === "rg" && args.some(isRgPreFlag)) return "confirm";
+	if (name === "sed") return args.some(isSedInPlaceFlag) ? "block" : "allow";
+	if (name === "find" && args.some(isFindMutationFlag)) return "block";
+	if (name === "fd" && args.some(isFdExecFlag)) return "block";
+	if (name === "rg" && args.some(isRgPreFlag)) return "block";
 
 	return "allow";
 }
 
 /**
- * Split shell text into top-level segments, tracking quotes, escapes, redirections,
- * and unparseable syntax in one pass. Quoted operators stay inside their word.
+ * Split shell text into top-level segments, tracking quotes, escapes, and redirections
+ * in one pass. Quoted operators stay inside their word.
  */
 function scanCommand(command: string): Scan {
 	const segments: string[][] = [];
@@ -129,7 +165,6 @@ function scanCommand(command: string): Scan {
 	let word: string | null = null;
 	let quote: "'" | '"' | null = null;
 	let blocked: string | undefined;
-	let needsConfirm = false;
 
 	function startWord(): void {
 		if (word === null) word = "";
@@ -184,9 +219,6 @@ function scanCommand(command: string): Scan {
 						cursor += 2;
 						continue;
 					}
-					if (command[cursor] === "`" || (command[cursor] === "$" && command[cursor + 1] === "(")) {
-						needsConfirm = true;
-					}
 					text += command[cursor];
 					cursor += 1;
 				}
@@ -200,8 +232,6 @@ function scanCommand(command: string): Scan {
 				cursor += 2;
 				continue;
 			}
-
-			if (char === "`" || (char === "$" && command[cursor + 1] === "(")) needsConfirm = true;
 
 			if (
 				char === " " ||
@@ -227,10 +257,17 @@ function scanCommand(command: string): Scan {
 		return started ? { text, end: cursor } : null;
 	}
 
+	function skipSpaces(from: number): number {
+		let cursor = from;
+		while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t" || command[cursor] === "\r")) {
+			cursor += 1;
+		}
+		return cursor;
+	}
+
 	/**
 	 * Skip a heredoc body. The body is data, not commands: it must not be scanned for
-	 * redirections, chains, or mutating commands. A missing terminator means the command
-	 * is incomplete, so the caller confirms instead of allowing it.
+	 * redirections or mutating commands.
 	 */
 	function skipHeredocBody(delimiter: string, from: number): number {
 		let cursor = from;
@@ -241,25 +278,13 @@ function scanCommand(command: string): Scan {
 			if (line === delimiter) return end;
 			cursor = lineEnd === -1 ? command.length : lineEnd + 1;
 		}
-		needsConfirm = true;
 		return command.length;
-	}
-
-	function skipSpaces(from: number): number {
-		let cursor = from;
-		while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t" || command[cursor] === "\r")) {
-			cursor += 1;
-		}
-		return cursor;
 	}
 
 	/** Consume a file-writing redirection; `/dev/null` discards output instead of creating a file. */
 	function readWriteTarget(operator: string, from: number): number {
 		const target = readWord(skipSpaces(from));
-		if (target === null) {
-			needsConfirm = true;
-			return skipSpaces(from);
-		}
+		if (target === null) return skipSpaces(from);
 		if (target.text !== "/dev/null") blocked = `redirection "${operator}" writes to "${target.text}"`;
 		return target.end;
 	}
@@ -292,7 +317,6 @@ function scanCommand(command: string): Scan {
 				index += 2;
 				continue;
 			}
-			if (char === "`" || (char === "$" && command[index + 1] === "(")) needsConfirm = true;
 			pushChar(char);
 			index += 1;
 			continue;
@@ -315,21 +339,7 @@ function scanCommand(command: string): Scan {
 			continue;
 		}
 
-		if (char === "`" || (char === "$" && command[index + 1] === "(")) {
-			needsConfirm = true;
-			pushChar(char);
-			index += 1;
-			continue;
-		}
-
-		if (char === "(" || char === ")") {
-			needsConfirm = true;
-			pushChar(char);
-			index += 1;
-			continue;
-		}
-
-		if (char === "\n") {
+		if (char === "\n" || char === ";") {
 			endSegment();
 			index += 1;
 			continue;
@@ -337,12 +347,6 @@ function scanCommand(command: string): Scan {
 
 		if (char === " " || char === "\t" || char === "\r") {
 			endWord();
-			index += 1;
-			continue;
-		}
-
-		if (char === ";") {
-			endSegment();
 			index += 1;
 			continue;
 		}
@@ -367,14 +371,6 @@ function scanCommand(command: string): Scan {
 		}
 
 		if (char === ">") {
-			if (command[index + 1] === "(") {
-				needsConfirm = true;
-				pushChar(">");
-				pushChar("(");
-				index += 2;
-				continue;
-			}
-
 			dropFdPrefix();
 
 			if (command[index + 1] === "&") {
@@ -399,28 +395,19 @@ function scanCommand(command: string): Scan {
 		}
 
 		if (char === "<") {
-			if (command[index + 1] === "(") {
-				needsConfirm = true;
-				pushChar("<");
-				pushChar("(");
-				index += 2;
-				continue;
-			}
-
 			dropFdPrefix();
 
 			let cursor = index + 1;
 			let heredoc = false;
 			if (command[cursor] === "<") {
-				// Heredoc/herestring bodies are not parsed by this classifier.
-				needsConfirm = true;
 				heredoc = command[cursor + 1] !== "<";
 				cursor += 1;
 				if (command[cursor] === "<") cursor += 1;
 			} else if (command[cursor] === ">") {
 				// `<>` opens a file for reading and writing.
-				needsConfirm = true;
 				cursor += 1;
+				index = readWriteTarget("<>", cursor);
+				continue;
 			}
 			const target = readWord(skipSpaces(cursor));
 			index = target === null ? skipSpaces(cursor) : target.end;
@@ -436,27 +423,23 @@ function scanCommand(command: string): Scan {
 	}
 
 	endSegment();
-	return { segments, blocked, needsConfirm };
+	return { segments, blocked };
 }
 
 /**
  * Classify a bash command for Plan Mode.
  *
- * `allow` is returned only when every segment is read-only and allowlisted. Any segment
- * that mutates wins with `block`, and a file-writing redirection blocks the whole command.
+ * Only filesystem writes are blocked. Anything unrecognized is allowed: the user has
+ * already chosen Pi's approval mode, so asking again here would add friction without
+ * adding safety. Unknown syntax is never a reason to block.
  */
 export function classifyCommand(cmd: string): Verdict {
-	const { segments, blocked, needsConfirm } = scanCommand(cmd);
-
+	const { segments, blocked } = scanCommand(cmd);
 	if (blocked !== undefined) return "block";
 
-	let confirm = needsConfirm;
 	for (const words of segments) {
-		const verdict = classifySegment(words);
-		if (verdict === "block") return "block";
-		if (verdict === "confirm") confirm = true;
+		if (classifySegment(words) === "block") return "block";
 	}
 
-	if (segments.length === 0) return "confirm";
-	return confirm ? "confirm" : "allow";
+	return "allow";
 }

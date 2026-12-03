@@ -410,37 +410,26 @@ describe("tool guard", () => {
 		expect(harness.confirmCalls).toEqual([]);
 	});
 
-	test("asks before running a command outside the allowlist", async () => {
+	test("never asks for confirmation, even for unrecognized commands", async () => {
 		const harness = await startEnabled();
-		harness.state.confirmAnswer = true;
 
-		const result = await toolCall(harness, "bash", { command: "npm test" });
-
-		expect(result).toBeUndefined();
-		expect(harness.confirmCalls).toEqual([{ title: "Plan Mode: Allow command?", message: "npm test" }]);
+		for (const command of ["npm test", "bun test", "cd src && rg foo", "sed -n '1,50p' f", "env"]) {
+			expect(await toolCall(harness, "bash", { command })).toBeUndefined();
+		}
+		expect(harness.confirmCalls).toEqual([]);
 	});
 
-	test("blocks when the user denies the confirmation", async () => {
-		const harness = await startEnabled();
-		harness.state.confirmAnswer = false;
-
-		const blocked = (await toolCall(harness, "bash", { command: "npm test" })) as { block: boolean; reason: string };
-
-		expect(blocked.block).toBe(true);
-		expect(blocked.reason).toContain("did not approve");
-		expect(harness.confirmCalls).toHaveLength(1);
-	});
-
-	test("blocks confirmation-required commands when no UI is available", async () => {
+	test("blocked commands never ask either, with or without a UI", async () => {
 		const harness = await startEnabled();
 
-		const blocked = (await toolCall(harness, "bash", { command: "npm test" }, { hasUI: false })) as {
-			block: boolean;
-			reason: string;
-		};
-
-		expect(blocked.block).toBe(true);
-		expect(blocked.reason).toContain("no UI");
+		for (const options of [{}, { hasUI: false }]) {
+			const blocked = (await toolCall(harness, "bash", { command: "rm -rf /" }, options)) as {
+				block: boolean;
+				reason: string;
+			};
+			expect(blocked.block).toBe(true);
+			expect(blocked.reason).toContain("/plan");
+		}
 		expect(harness.confirmCalls).toEqual([]);
 	});
 
