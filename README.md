@@ -1,64 +1,129 @@
-# @fadhelhaidar/pi-plan-mode
+# Plan Mode for Pi
 
-[![npm](https://img.shields.io/npm/v/@fadhelhaidar/pi-plan-mode.svg)](https://www.npmjs.com/package/@fadhelhaidar/pi-plan-mode)
+Plan Mode is a read-only mode for the [Pi coding agent](https://github.com/earendil-works/pi-mono). In Plan Mode, the agent studies your code and writes a plan. The agent does not change your files until you leave Plan Mode.
 
-A compact read-only Plan Mode extension for the [Pi coding agent](https://github.com/earendil-works/pi-mono).
+The plan is a Markdown file in your project. You read the plan in the chat, and you tell the agent what to correct. Plan Mode adds no window and no new tools. When Plan Mode is off, Pi works as before.
 
-Plan Mode lets the agent explore and plan with read-only safeguards. Turn it off and Pi behaves exactly as before: no browser UI, no plan review flow, no task tracker, no custom tools, no model switching.
+## Install from GitHub
 
-## Usage
+Requirements:
+- Pi is installed.
+- Git is installed.
 
-- `/plan` — toggle Plan Mode.
-- `alt+p` — the same toggle as a shortcut.
+1. Add the package.
 
-`shift+tab` is deliberately left alone: it keeps cycling Pi's thinking effort.
+   ```bash
+   pi install git:github.com/FadhelHaidar/pi-plan-mode
+   ```
 
-**Testing alongside Plannotator:** disable `@fadhelhaidar/pi-plannotator-compact` first. It registers its own plan mode, badge, and tool guard, so both loaded at once will fight over the same state:
+2. Restart Pi. As an alternative, run `/reload`.
 
-```bash
-pi remove npm:@fadhelhaidar/pi-plannotator-compact   # or comment it out of settings.json packages
-```
+3. Make sure that Pi finds the package.
 
-Reinstall it afterwards if you want it back.
+   ```bash
+   pi list
+   ```
 
-While Plan Mode is on, the footer shows `⏸ plan` in the warning color; the badge is cleared when the mode is off. A toggle pressed during a run shows the pending intent first (`⏸ plan → off`, or `plan → on` when the mode is off) and snaps to the applied state when the run ends.
-
-## What Plan Mode does
-
-- Adds a `plan_mode` section to the system prompt that asks the model to inspect the codebase, ask clarifying questions, and produce a concrete implementation plan instead of changing files. The section is removed again when the mode is turned off, and the active tool list is never touched, so the prompt cache prefix stays intact.
-- Blocks the `write` and `edit` tools everywhere except Markdown plan documents directly inside `plans/`. The path is resolved before checking, so `plans/../src/x.md`, absolute paths outside the project, nested subdirectories, and non-`.md` files are all refused. Blocked calls tell the model to save the plan in `plans/` or ask you to run `/plan`.
-- Saves the plan as `plans/<topic>.md`: the model writes it during planning, presents it to you, and asks whether it is correct and complete before expecting to implement. Approval is a conversation, not a dialog.
-- Blocks the `write` and `edit` tools everywhere except Markdown plan documents directly inside `plans/`. The path is resolved before checking, so `plans/../src/x.md`, absolute paths outside the project, nested subdirectories, and non-`.md` files are all refused. Blocked calls tell the model to save the plan in `plans/` or ask you to run `/plan`.
-- Saves the plan as `plans/<topic>.md`: the model writes it during planning, presents it to you, and asks whether it is correct and complete before expecting to implement. Approval is a conversation, not a dialog.
-- Blocks `bash` commands that write to the filesystem:
-  - **block** — file-writing redirections (`>`, `>>`, `>|`, `>&` to a file, `<>`) and known mutating commands: `rm`, `mv`, `cp`, `chmod`, `chown`, `tee`, `dd`, `mkdir`, `touch`, `ln`, `truncate`, `sed -i`, mutating `git` subcommands (`add`, `commit`, `push`, `reset`, `checkout`, `clean`, `config`, …), `git --output`/`-c`, `find -delete/-exec`, `fd --exec`, `rg --pre`. Commands hidden inside `$( )`, backticks, `<()`, `>()`, or a subshell are classified too, and wrapper programs (`sudo`, `env`, `nohup`, `xargs`, `command`, `time`, `nice`, …) are unwrapped, so `sudo rm` still blocks. No dialog, just a refusal.
-  - **allow** — everything else, including commands the classifier does not recognize. Quoted operators, fd-to-fd redirects (`2>&1`), `/dev/null` redirects, and heredoc bodies are understood.
-
-There is no confirmation tier. Plan Mode's job is to stop file changes; Pi's own approval mode already governs whether a command may execute, so asking again here would add friction without adding safety. `bun test`, `cd src && rg foo`, and `sed -n '1,50p' f` run exactly as they do in regular Pi.
-
-Toggling during a run is queued: the guard, badge, and prompt keep their current state until the run ends, then the requested state applies.
-
-## Non-goals
-
-- No browser-based plan review or approval UI; the plan is a Markdown file in `plans/` and approval happens in chat.
-- No todo extraction, progress markers, or task tracker.
-- No custom tools, model switching, or tool-list changes.
-- No interception of MCP or other extension tools; only Pi's built-in `write`, `edit`, and `bash` are guarded.
-- No automatic exit: only `/plan` or `alt+p` leaves Plan Mode. The model is instructed to ask you to toggle, never to toggle for you.
-- No bash exception for `plans/`: use the `write` tool to save a plan. Shell redirection to `plans/x.md` is still refused, since exempting it would mean relaxing redirect checks.
-- The bash guard is a speed bump, not a sandbox: an interpreter can still write files (`python -c 'open("f","w")'`, `tar -xf`, `curl -o`). It reliably stops the ordinary shell paths, not arbitrary code execution.
-- No takeover of `shift+tab`; thinking-effort cycling stays Pi's.
-
-## Install
+To install one release, add `@` and the tag name to the source. To get a newer version, run:
 
 ```bash
-pi install ./pi-plan-mode
+pi update --extensions
 ```
+
+To remove the package, use the same source string:
+
+```bash
+pi remove git:github.com/FadhelHaidar/pi-plan-mode
+```
+
+**Note:** You can also install a local copy with `pi install ./pi-plan-mode`.
+
+## Turn Plan Mode on and off
+
+- Run `/plan` to switch the mode.
+- Press `alt+p` to switch the mode.
+
+When Plan Mode is on, the footer shows `⏸ plan`. When the mode is off, the badge goes away.
+
+**Note:** On Windows and WSL, Pi uses `alt+p` for the previous model. Set `app.model.cycleBackward` in `~/.pi/agent/keybindings.json` to a different key to use `alt+p` for Plan Mode.
+
+## What the agent does
+
+While Plan Mode is on, the agent must:
+- read files, search the code, and run commands that do not write
+- ask a question when the request is not clear
+- write a plan that names the files, the functions, and the order of the changes
+- save the plan to `plans/<topic>.md` in your project
+- show you the plan and ask if it is correct and complete
+- stop and wait until you leave Plan Mode.
+
+The agent does not start the work in Plan Mode. When you agree with the plan, leave Plan Mode. The agent then does the work.
+
+## The plan file
+
+`plans/` is the only directory that the agent can write to. These rules apply:
+- The file must end with `.md`.
+- The file must be directly in `plans/`. The agent cannot use a subdirectory.
+- The path must stay in the project. For example, `plans/../src/x.md` is refused.
+- The agent cannot write through a symlink.
+
+Use a name that describes the topic. For example, use `plans/add-cache.md` for a change to the cache. To correct the plan, tell the agent in the chat. The agent writes the plan file again and asks you again.
+
+## What the guard stops
+
+Plan Mode controls the built-in `write`, `edit`, and `bash` tools.
+
+The `write` and `edit` tools can write to a plan file only. Plan Mode refuses all other paths. The reason message tells the agent how to continue.
+
+The `bash` tool cannot write to the filesystem. Plan Mode refuses these forms:
+- a redirection to a file, for example `>`, `>>`, `>|`, or `<>`
+- a command that writes, for example `rm`, `mv`, `cp`, `mkdir`, `touch`, `tee`, `dd`, `chmod`, `ln`, `truncate`, or `sed -i`
+- a Git command that changes the repository, for example `add`, `commit`, `push`, `reset`, `checkout`, `clean`, or `config`
+- `find` with `-delete` or `-exec`, `fd --exec`, or `rg --pre`
+- a command in `$( )`, in backticks, or in a subshell
+- a command after a wrapper, for example `sudo`, `env`, `nohup`, `xargs`, `command`, `time`, or `nice`
+
+Plan Mode allows these forms:
+- a command that does not write files, for example `rg`, `ls`, `cat`, `git diff`, `git log`, or `bun test`
+- a redirection to `/dev/null` or to a file descriptor, for example `2>&1`
+- a heredoc body
+
+Plan Mode shows no dialog. A refused call gives a reason to the agent. The agent continues the turn.
+
+## Stop the mode during a run
+
+You can press `alt+p` while the agent works. The badge shows the new intent immediately. For example, the badge shows `⏸ plan → off`. The guard and the prompt change when the run ends.
+
+## Limits
+
+- The `bash` guard is a speed bump, not a sandbox. A program can still write files, for example `python -c 'open("f","w")'` or `curl -o`. The guard stops the usual shell commands only.
+- Plan Mode controls the built-in `write`, `edit`, and `bash` tools only. It does not control MCP tools or other extension tools.
+- `plans/` has no exception for the `bash` tool. Use the `write` tool to save a plan.
+- Plan Mode stops only with `/plan` or `alt+p`. The agent cannot stop the mode.
+- Plan Mode has no task tracker, no browser window, and no custom tools. It does not change the model.
+- Plan Mode does not use `shift+tab`. That key continues to change the thinking effort.
 
 ## Development
 
+Requirements:
+- Bun.
+- Node.js, for the release script test.
+
 ```bash
 bun install
-bun test           # unit tests for the extension and the bash classifier
+bun test           # unit tests
 bun run typecheck  # tsc --noEmit
+node --test .github/scripts/bump-version.test.mjs
 ```
+
+`src/index.ts` contains the mode, the badge, and the guard. `src/command-policy.ts` contains the classifier for `bash` commands.
+
+## Releases
+
+The `Release` workflow runs on each push to `main`. It reads the Conventional Commits after the last `vX.Y.Z` tag and selects the next version. It tests the code, packs the extension, and writes a GitHub Release with the tarball.
+
+**Note:** The npm publish job is disabled. To enable it, add the package on npmjs.com and register this workflow as a trusted publisher. Then delete the `if: false` line in `.github/workflows/release.yml`.
+
+## License
+
+MIT.
