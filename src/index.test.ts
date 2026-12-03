@@ -1,8 +1,30 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import planModeExtension from "./index.ts";
 import { PLAN_MODE_TEXT } from "./prompt.ts";
+
+/** The extension reads its shortcut from the agent dir at load; keep it out of the real one. */
+const agentDir = mkdtempSync(join(tmpdir(), "pi-plan-mode-agent-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+const shortcutConfig = join(agentDir, "pi-plan-mode.json");
+const bindingsPath = join(agentDir, "keybindings.json");
+
+/** Freeing the model cycle is what makes alt+p available on Windows and WSL. */
+function bindUser(config: Record<string, unknown>): void {
+	writeFileSync(bindingsPath, JSON.stringify(config));
+}
+
+function choose(value: unknown): void {
+	writeFileSync(shortcutConfig, JSON.stringify({ shortcut: value }));
+}
+
+bindUser({ "app.model.cycleBackward": "alt+m" });
+choose("alt+p");
 
 // biome-ignore lint/suspicious/noExplicitAny: the mock receives Pi's event/handler union shapes.
 type AnyHandler = (event: any, ctx: any) => any;
@@ -16,6 +38,7 @@ type Status = { key: string; text: string | undefined };
 type HarnessState = {
 	branch: BranchEntry[];
 	confirmAnswer: boolean;
+	selectAnswer: string | undefined;
 	hasUI: boolean;
 	branchReads: number;
 	entryReads: number;
@@ -53,10 +76,13 @@ function createHarness(theme: MockTheme = PLAIN_THEME) {
 	const appended: Array<{ customType: string; data: unknown }> = [];
 	const statuses: Status[] = [];
 	const confirmCalls: Array<{ title: string; message: string }> = [];
+	const selectCalls: Array<{ title: string; options: string[] }> = [];
+	const notifications: Array<{ message: string; type?: string }> = [];
 
 	const state: HarnessState = {
 		branch: [],
 		confirmAnswer: true,
+		selectAnswer: undefined,
 		hasUI: true,
 		branchReads: 0,
 		entryReads: 0,
@@ -98,6 +124,13 @@ function createHarness(theme: MockTheme = PLAIN_THEME) {
 				confirm(title: string, message: string) {
 					confirmCalls.push({ title, message });
 					return Promise.resolve(state.confirmAnswer);
+				},
+				select(title: string, options: string[]) {
+					selectCalls.push({ title, options });
+					return Promise.resolve(state.selectAnswer);
+				},
+				notify(message: string, type?: string) {
+					notifications.push({ message, type });
 				},
 			},
 			hasUI: overrides.hasUI ?? state.hasUI,
@@ -142,6 +175,8 @@ function createHarness(theme: MockTheme = PLAIN_THEME) {
 		appended,
 		statuses,
 		confirmCalls,
+		selectCalls,
+		notifications,
 		commandNames: () => [...commands.keys()],
 		shortcutNames: () => [...shortcuts.keys()],
 		lastStatus: () => statuses.at(-1),
@@ -173,18 +208,35 @@ function toolCall(harness: Harness, toolName: string, input: Record<string, unkn
 }
 
 describe("registration", () => {
-	test("registers the /plan command and the alt+p shortcut", () => {
+	test("registers both commands and the resolved shortcut", () => {
+		choose("alt+p");
 		const harness = setup();
-		expect(harness.commandNames()).toEqual(["plan"]);
+		expect(harness.commandNames()).toEqual(["plan", "plan-mode-keybind"]);
 		expect(harness.shortcutNames()).toEqual(["alt+p"]);
 	});
 
+	test("registers no shortcut when the user chose none", () => {
+		choose(null);
+		expect(setup().shortcutNames()).toEqual([]);
+		choose("alt+p");
+	});
+
+	test("registers no shortcut for a chord another binding already holds", () => {
+		choose("alt+o");
+		bindUser({ "app.model.cycleBackward": "alt+m", "app.editor.external": "alt+o" });
+		expect(setup().shortcutNames()).toEqual([]);
+		bindUser({ "app.model.cycleBackward": "alt+m" });
+		choose("alt+p");
+	});
+
 	test("does not claim shift+tab, which cycles thinking effort", () => {
+		choose("alt+p");
 		const harness = setup();
 		expect(harness.shortcutNames()).not.toContain("shift+tab");
 	});
 
 	test("/plan and alt+p drive the same toggle", async () => {
+		choose("alt+p");
 		const harness = setup();
 
 		await harness.runCommand();
@@ -197,6 +249,53 @@ describe("registration", () => {
 			{ customType: "plan-mode", data: { enabled: true } },
 			{ customType: "plan-mode", data: { enabled: false } },
 		]);
+	});
+});
+
+describe("/plan-mode-keybind", () => {
+	test("stores the picked chord and asks for a reload", async () => {
+		choose("alt+p");
+		const harness = setup();
+		harness.state.selectAnswer = "alt+o";
+		await harness.runCommand("plan-mode-keybind");
+
+		expect(JSON.parse(readFileSync(shortcutConfig, "utf-8"))).toEqual({ shortcut: "alt+o" });
+		expect(harness.notifications.at(-1)?.message).toContain("alt+o");
+		expect(harness.notifications.at(-1)?.message).toContain("/reload");
+	});
+
+	test("offers a way back to /plan only, and stores that", async () => {
+		choose("alt+o");
+		const harness = setup();
+		harness.state.selectAnswer = "none — use /plan only";
+		await harness.runCommand("plan-mode-keybind");
+
+		expect(JSON.parse(readFileSync(shortcutConfig, "utf-8"))).toEqual({ shortcut: null });
+		expect(harness.notifications.at(-1)?.message).toContain("/plan");
+		choose("alt+p");
+	});
+
+	test("offers only chords nothing else holds, and marks the current one", async () => {
+		choose("alt+p");
+		bindUser({ "app.model.cycleBackward": "alt+m", "app.editor.external": "alt+o" });
+		const harness = setup();
+		await harness.runCommand("plan-mode-keybind");
+
+		const options = harness.selectCalls.at(-1)?.options ?? [];
+		expect(options).toContain("alt+p (current)");
+		expect(options).not.toContain("alt+o");
+		expect(options.at(-1)).toBe("none — use /plan only");
+		bindUser({ "app.model.cycleBackward": "alt+m" });
+	});
+
+	test("keeps the stored chord when the picker is cancelled", async () => {
+		choose("alt+n");
+		const harness = setup();
+		harness.state.selectAnswer = undefined;
+		await harness.runCommand("plan-mode-keybind");
+
+		expect(JSON.parse(readFileSync(shortcutConfig, "utf-8"))).toEqual({ shortcut: "alt+n" });
+		choose("alt+p");
 	});
 });
 

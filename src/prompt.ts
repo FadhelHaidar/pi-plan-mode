@@ -26,7 +26,7 @@ When a message says <plan_mode_status>ACTIVE</plan_mode_status>, you are plannin
 - Produce a concrete, actionable implementation plan: name the files, functions, and order of changes.
 - Save the plan as a Markdown file inside the plans/ directory (for example plans/add-caching.md). That directory is the one place you may write. Do not create or change any other file.
 - Present the plan to the user and explicitly ask whether it is correct and complete before expecting to implement it. If the user asks for changes, update the plan file and ask again.
-- Do not execute the plan until the user leaves Plan Mode. If the user approves the plan, tell them to run /plan or press alt+p, then stop and wait.
+- Do not execute the plan until the user leaves Plan Mode. If the user approves the plan, tell them to run /plan, then stop and wait.
 - The write and edit tools are blocked outside plans/. Bash commands that write to the filesystem are blocked too: file-writing redirections and known mutating commands. Everything else runs without asking.
 
 When a message says <plan_mode_status>INACTIVE</plan_mode_status>, or when no status message is present, Plan Mode is off: work normally, with no restrictions from this protocol.`;

@@ -41,11 +41,21 @@ pi remove git:github.com/FadhelHaidar/pi-plan-mode
 ## Turn Plan Mode on and off
 
 - Run `/plan` to switch the mode.
-- Press `alt+p` to switch the mode.
+- Run `/plan-mode-keybind` to choose a shortcut for the mode.
+
+On macOS and Linux the default shortcut is `alt+p`. On Windows and WSL it is unset at first,
+because Pi uses `alt+p` there for the previous model and does not let an extension take a key
+Pi reserves. Move `app.model.cycleBackward` to another key in `~/.pi/agent/keybindings.json`
+and `alt+p` becomes the default, or pick `alt+o`, `alt+n`, or `alt+w`.
+
+The picker also offers `shift+tab` once you move Pi's thinking cycle off it, by setting
+`app.thinking.cycle` to another key. Until then Pi reserves that key and the picker hides it.
+
+A chosen shortcut starts working after `/reload` or a restart, because Pi reads its shortcuts
+once at load. The choice is saved in `~/.pi/agent/pi-plan-mode.json`. To use no shortcut, pick
+`none — use /plan only`; `/plan` always works, including while the agent runs.
 
 When Plan Mode is on, the footer shows `⏸ plan`. When the mode is off, the badge goes away.
-
-**Note:** On Windows and WSL, Pi uses `alt+p` for the previous model. Set `app.model.cycleBackward` in `~/.pi/agent/keybindings.json` to a different key to use `alt+p` for Plan Mode.
 
 ## What the agent does
 
@@ -92,16 +102,16 @@ Plan Mode shows no dialog. A refused call gives a reason to the agent. The agent
 
 ## Stop the mode during a run
 
-You can press `alt+p` while the agent works. The badge shows the new intent immediately. For example, the badge shows `⏸ plan → off`. The guard and the prompt change when the run ends.
+You can press the shortcut, or run `/plan`, while the agent works. The badge shows the new intent immediately. For example, the badge shows `⏸ plan → off`. The guard and the prompt change when the run ends.
 
 ## Limits
 
 - The `bash` guard is a speed bump, not a sandbox. A program can still write files, for example `python -c 'open("f","w")'` or `curl -o`. The guard stops the usual shell commands only.
 - Plan Mode controls the built-in `write`, `edit`, and `bash` tools only. It does not control MCP tools or other extension tools.
 - `plans/` has no exception for the `bash` tool. Use the `write` tool to save a plan.
-- Plan Mode stops only with `/plan` or `alt+p`. The agent cannot stop the mode.
+- Plan Mode stops only with `/plan` or the shortcut. The agent cannot stop the mode.
 - Plan Mode has no task tracker, no browser window, and no custom tools. It does not change the model.
-- Plan Mode does not use `shift+tab`. That key continues to change the thinking effort.
+- Plan Mode never claims a key Pi reserves. `shift+tab` stays the thinking effort until you move that binding, after which the picker can give `shift+tab` to Plan Mode.
 
 ## Development
 
@@ -118,7 +128,8 @@ node --test .github/scripts/bump-version.test.mjs
 
 | File | Contains |
 |---|---|
-| `src/index.ts` | The wiring: command, shortcut, session state, badge, tool guard |
+| `src/index.ts` | The wiring: commands, shortcut registration, session state, badge, tool guard |
+| `src/shortcut.ts` | The shortcut choice: storage, the vetted chords, and what is free on this machine |
 | `src/prompt.ts` | The prompt text that tells the agent how to plan |
 | `src/plan-path.ts` | The write boundary: which paths Plan Mode permits |
 | `src/command-policy.ts` | The classifier for `bash` commands |

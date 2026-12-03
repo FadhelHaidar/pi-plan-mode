@@ -1,9 +1,9 @@
 /**
  * Plan Mode extension for Pi.
  *
- * This file is the wiring only: the `/plan` command, the `alt+p` shortcut, the footer
- * badge, the session state, and the tool guard. The prompt text lives in `prompt.ts` and
- * the write boundary lives in `plan-path.ts`.
+ * This file is the wiring only: the `/plan` command, the `/plan-mode-keybind` command, the
+ * chosen shortcut, the footer badge, the session state, and the tool guard. The prompt text
+ * lives in `prompt.ts` and the write boundary lives in `plan-path.ts`.
  *
  * Toggling never changes the active tool list, so the prompt cache is preserved; leaving
  * the mode removes the section again and leaves ordinary Pi untouched.
@@ -14,6 +14,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-c
 import { classifyCommand } from "./command-policy.ts";
 import { isPlanDocumentPath } from "./plan-path.ts";
 import { PLAN_MODE_TEXT, planModeStatusMessage } from "./prompt.ts";
+import { agentDir, availableChords, readChoice, readUserKeybindings, resolveShortcut, usesWindowsKeys, writeChoice } from "./shortcut.ts";
 
 /** Footer status key; also the custom session entry type that persists the mode. */
 const PLAN_MODE_KEY = "plan-mode";
@@ -100,10 +101,37 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.registerShortcut("alt+p", {
-		description: "Toggle Plan Mode",
-		handler: (ctx) => {
-			toggle(ctx);
+	const shortcut = resolveShortcut(agentDir(), usesWindowsKeys());
+	if (shortcut !== null) {
+		pi.registerShortcut(shortcut as Parameters<ExtensionAPI["registerShortcut"]>[0], {
+			description: "Toggle Plan Mode",
+			handler: (ctx) => {
+				toggle(ctx);
+			},
+		});
+	}
+
+	pi.registerCommand("plan-mode-keybind", {
+		description: "Choose the Plan Mode shortcut (applies after /reload)",
+		handler: async (_args, ctx) => {
+			const dir = agentDir();
+			const current = readChoice(dir);
+			const labels = availableChords(usesWindowsKeys(), readUserKeybindings(dir)).map((chord) =>
+				chord === current ? `${chord} (current)` : chord,
+			);
+			labels.push("none — use /plan only");
+
+			const picked = await ctx.ui.select("Plan Mode shortcut · applies after /reload", labels);
+			if (picked === undefined) return;
+
+			const chord = picked === "none — use /plan only" ? null : picked.replace(" (current)", "");
+			writeChoice(dir, chord);
+			ctx.ui.notify(
+				chord === null
+					? "Plan Mode shortcut cleared; /plan still toggles. Run /reload to apply."
+					: `Plan Mode will use ${chord}. Run /reload to apply — if it does not respond, Pi already holds that key.`,
+				"info",
+			);
 		},
 	});
 
@@ -158,7 +186,7 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 
 			return {
 				block: true,
-				reason: `Plan Mode is active: only Markdown plan documents directly inside plans/ may be written. Save the plan there, or ask the user to run /plan (alt+p) to leave Plan Mode before changing other files.`,
+				reason: `Plan Mode is active: only Markdown plan documents directly inside plans/ may be written. Save the plan there, or ask the user to run /plan to leave Plan Mode before changing other files.`,
 			};
 		}
 
