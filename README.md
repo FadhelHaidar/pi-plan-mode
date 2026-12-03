@@ -46,7 +46,7 @@ pi remove git:github.com/FadhelHaidar/pi-plan-mode
 On macOS and Linux the default shortcut is `alt+p`. On Windows and WSL it is unset at first,
 because Pi uses `alt+p` there for the previous model and does not let an extension take a key
 Pi reserves. Move `app.model.cycleBackward` to another key in `~/.pi/agent/keybindings.json`
-and `alt+p` becomes the default, or pick `alt+o`, `alt+n`, or `alt+w`.
+and `alt+p` becomes the default, or pick `alt+o` or `alt+n`.
 
 The picker also offers `shift+tab` once you move Pi's thinking cycle off it, by setting
 `app.thinking.cycle` to another key. Until then Pi reserves that key and the picker hides it.

@@ -29,9 +29,9 @@ describe("plan mode shortcut", () => {
 	});
 
 	test("a stored choice wins over the default", () => {
-		writeChoice(dir, "alt+w");
-		expect(resolveShortcut(dir, false)).toBe("alt+w");
-		expect(resolveShortcut(dir, true)).toBe("alt+w");
+		writeChoice(dir, "alt+n");
+		expect(resolveShortcut(dir, false)).toBe("alt+n");
+		expect(resolveShortcut(dir, true)).toBe("alt+n");
 	});
 
 	test("a stored nothing keeps the shortcut unset everywhere", () => {
@@ -47,7 +47,7 @@ describe("plan mode shortcut", () => {
 	});
 
 	test("alt+p is offered on Windows only once the user moves the model cycle", () => {
-		expect(availableChords(true, {})).toEqual(["alt+o", "alt+n", "alt+w"]);
+		expect(availableChords(true, {})).toEqual(["alt+o", "alt+n"]);
 		bindings({ "app.model.cycleBackward": "alt+m" });
 		expect(availableChords(true, { "app.model.cycleBackward": "alt+m" })).toContain("alt+p");
 		expect(resolveShortcut(dir, true)).toBe("alt+p");

@@ -4,17 +4,18 @@
  * Pi's own keybinding ids win over extension shortcuts, so a chord that Pi reserves is not
  * merely risky — registering it is skipped outright. The vetted list below holds chords that
  * are no Pi default on any platform, that the key matcher resolves without the Kitty protocol,
- * and that are not a `ctrl+alt` chord (AltGr on Windows). `shift+tab` is on the list only for
- * the machines where the thinking cycle moved off it; `occupiedChords` keeps it unofferable
- * otherwise. Anything outside the list is never registered: the picker makes a bad chord
- * unrepresentable instead of validating it later.
+ * and that are not a `ctrl+alt` chord (AltGr on Windows), and that no known installed extension
+ * claims — `alt+w` is left out because pi-btw's width toggle owns it. `shift+tab` is on the list
+ * only for the machines where the thinking cycle moved off it; `occupiedChords` keeps it
+ * unofferable otherwise. Anything outside the list is never registered: the picker makes a bad
+ * chord unrepresentable instead of validating it later.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const VETTED_SHORTCUTS = ["alt+p", "alt+o", "alt+n", "alt+w", "shift+tab"];
+export const VETTED_SHORTCUTS = ["alt+p", "alt+o", "alt+n", "shift+tab"];
 
 /** Pi binds alt+p to the backward model cycle on Windows and WSL, where it is also reserved. */
 const WINDOWS_RESERVED = "alt+p";
