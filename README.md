@@ -26,8 +26,10 @@ When Plan Mode is on, the footer shows `⏸ PLAN`. The badge disappears when the
 ## What Plan Mode does
 
 - Adds a `plan_mode` section to the system prompt that asks the model to inspect the codebase, ask clarifying questions, and produce a concrete implementation plan instead of changing files. The section is removed again when the mode is turned off, and the active tool list is never touched, so the prompt cache prefix stays intact.
-- Blocks the `write` and `edit` tools with a reason that names `/plan`.
-- Blocks the `write` and `edit` tools with a reason that names `/plan`.
+- Blocks the `write` and `edit` tools everywhere except Markdown plan documents directly inside `plans/`. The path is resolved before checking, so `plans/../src/x.md`, absolute paths outside the project, nested subdirectories, and non-`.md` files are all refused. Blocked calls tell the model to save the plan in `plans/` or ask you to run `/plan`.
+- Saves the plan as `plans/<topic>.md`: the model writes it during planning, presents it to you, and asks whether it is correct and complete before expecting to implement. Approval is a conversation, not a dialog.
+- Blocks the `write` and `edit` tools everywhere except Markdown plan documents directly inside `plans/`. The path is resolved before checking, so `plans/../src/x.md`, absolute paths outside the project, nested subdirectories, and non-`.md` files are all refused. Blocked calls tell the model to save the plan in `plans/` or ask you to run `/plan`.
+- Saves the plan as `plans/<topic>.md`: the model writes it during planning, presents it to you, and asks whether it is correct and complete before expecting to implement. Approval is a conversation, not a dialog.
 - Blocks `bash` commands that write to the filesystem:
   - **block** — file-writing redirections (`>`, `>>`, `>|`, fd redirects to real paths, `<>`) and known mutating commands: `rm`, `mv`, `cp`, `chmod`, `chown`, `tee`, `dd`, `mkdir`, `touch`, `ln`, `truncate`, `sed -i`, mutating `git` subcommands (`add`, `commit`, `push`, `reset`, `checkout`, `clean`, `config`, …), `git --output`/`-c`, `find -delete/-exec`, `fd --exec`, `rg --pre`. No dialog, just a refusal.
   - **allow** — everything else, including commands the classifier does not recognize. Quoted operators, fd-to-fd redirects (`2>&1`), `/dev/null` redirects, and heredoc bodies are understood.
@@ -38,10 +40,12 @@ Toggling during a run is queued: the guard, badge, and prompt keep their current
 
 ## Non-goals
 
-- No plan documents, plan review, or approval flow.
+- No browser-based plan review or approval UI; the plan is a Markdown file in `plans/` and approval happens in chat.
 - No todo extraction, progress markers, or task tracker.
 - No custom tools, model switching, or tool-list changes.
 - No interception of MCP or other extension tools; only Pi's built-in `write`, `edit`, and `bash` are guarded.
+- No automatic exit: only `/plan` or `alt+p` leaves Plan Mode. The model is instructed to ask you to toggle, never to toggle for you.
+- No bash exception for `plans/`: use the `write` tool to save a plan. Shell redirection to `plans/x.md` is still refused, since exempting it would mean relaxing redirect checks.
 - No takeover of `shift+tab`; thinking-effort cycling stays Pi's.
 
 ## Install

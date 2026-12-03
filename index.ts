@@ -9,6 +9,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { classifyCommand } from "./command-policy.ts";
 
@@ -22,8 +23,30 @@ export const PLAN_MODE_TEXT = `Plan Mode is active. You are planning, not implem
 - Inspect and analyze the codebase: read files, search, and run read-only commands.
 - Ask clarifying questions when the request is ambiguous or a decision changes the design.
 - Produce a concrete, actionable implementation plan: name the files, functions, and order of changes.
-- Do not modify files and do not execute the plan until the user leaves Plan Mode with /plan.
-- The write and edit tools are blocked. Bash commands that write to the filesystem are blocked too: file-writing redirections and known mutating commands. Everything else runs without asking.`;
+- Save the plan as a Markdown file inside the plans/ directory (for example plans/add-caching.md). That directory is the one place you may write. Do not create or change any other file.
+- Present the plan to the user and explicitly ask whether it is correct and complete before expecting to implement it. If the user asks for changes, update the plan file and ask again.
+- Do not execute the plan until the user leaves Plan Mode with /plan. If the user approves the plan, tell them to run /plan or press alt+p, then stop and wait.
+- The write and edit tools are blocked outside plans/. Bash commands that write to the filesystem are blocked too: file-writing redirections and known mutating commands. Everything else runs without asking.`;
+
+/**
+ * A plan document is the one file the agent may write while planning. The check is done on
+ * the resolved path, not the raw argument, so `plans/../src/x.ts`, an absolute path outside
+ * the project, or a `plans` symlink pointing elsewhere cannot escape it.
+ */
+export function isPlanDocumentPath(cwd: string, inputPath: unknown): boolean {
+	if (typeof cwd !== "string" || cwd === "") return false;
+	if (typeof inputPath !== "string" || inputPath.trim() === "") return false;
+	if (!inputPath.toLowerCase().endsWith(".md")) return false;
+
+	const absolute = isAbsolute(inputPath) ? resolve(inputPath) : resolve(cwd, inputPath);
+	const plansRoot = resolve(cwd, "plans");
+	const rel = relative(plansRoot, absolute);
+
+	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+	// Only direct children of plans/, not nested directories.
+	if (rel.includes(sep) || rel.includes("/")) return false;
+	return true;
+}
 
 export default function planModeExtension(pi: ExtensionAPI): void {
 	let enabled = false;
@@ -120,9 +143,11 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 		if (!enabled) return;
 
 		if (event.toolName === "write" || event.toolName === "edit") {
+			if (isPlanDocumentPath(ctx.cwd, (event.input as { path?: unknown }).path)) return;
+
 			return {
 				block: true,
-				reason: `Plan Mode is active: the ${event.toolName} tool is blocked. Run /plan to leave Plan Mode before changing files.`,
+				reason: `Plan Mode is active: only Markdown plan documents directly inside plans/ may be written. Save the plan there, or ask the user to run /plan (alt+p) to leave Plan Mode before changing other files.`,
 			};
 		}
 

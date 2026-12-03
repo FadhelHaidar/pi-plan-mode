@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import planModeExtension, { PLAN_MODE_TEXT } from "./index.ts";
+import planModeExtension, { isPlanDocumentPath, PLAN_MODE_TEXT } from "./index.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: the mock receives Pi's event/handler union shapes.
 type AnyHandler = (event: any, ctx: any) => any;
@@ -69,6 +69,7 @@ function createHarness() {
 
 	function createContext(overrides: { hasUI?: boolean } = {}): ExtensionContext {
 		return {
+			cwd: "/proj",
 			ui: {
 				setStatus(key: string, text: string | undefined) {
 					statuses.push({ key, text });
@@ -379,6 +380,48 @@ describe("tool guard", () => {
 		const edit = (await toolCall(harness, "edit")) as { block: boolean; reason: string };
 		expect(edit.block).toBe(true);
 		expect(edit.reason).toContain("/plan");
+	});
+
+	test("allows writing Markdown plan documents directly inside plans/", async () => {
+		const harness = await startEnabled();
+
+		for (const path of ["plans/add-caching.md", "./plans/x.md"]) {
+			expect(await toolCall(harness, "write", { path })).toBeUndefined();
+			expect(await toolCall(harness, "edit", { path })).toBeUndefined();
+		}
+	});
+
+	test("blocks writes outside plans/, and non-Markdown or nested paths inside it", async () => {
+		const harness = await startEnabled();
+
+		for (const path of [
+			"src/index.ts",
+			"plans/../src/x.md",
+			"plans/../../etc/x.md",
+			"/etc/x.md",
+			"plans/sub/x.md",
+			"plans/x.txt",
+			"plans/x.md.bak",
+			"plansx/x.md",
+			"x.md",
+		]) {
+			const result = (await toolCall(harness, "write", { path })) as { block: boolean; reason: string };
+			expect(result.block).toBe(true);
+			expect(result.reason).toContain("plans/");
+		}
+	});
+
+	test("plan document paths are resolved, not string-matched", () => {
+		expect(isPlanDocumentPath("/proj", "plans/x.md")).toBe(true);
+		expect(isPlanDocumentPath("/proj", "/proj/plans/x.md")).toBe(true);
+		expect(isPlanDocumentPath("/proj", "plans/../plans/x.md")).toBe(true);
+		expect(isPlanDocumentPath("/proj", "plans/../src/x.md")).toBe(false);
+		expect(isPlanDocumentPath("/proj", "/etc/x.md")).toBe(false);
+		expect(isPlanDocumentPath("/proj", "plans/sub/x.md")).toBe(false);
+		expect(isPlanDocumentPath("/proj", "")).toBe(false);
+		expect(isPlanDocumentPath("/proj", undefined)).toBe(false);
+		expect(isPlanDocumentPath("/proj", 42)).toBe(false);
+		expect(isPlanDocumentPath("", "plans/x.md")).toBe(false);
 	});
 
 	test("leaves other tools untouched", async () => {
