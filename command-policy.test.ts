@@ -252,6 +252,25 @@ describe("shell syntax", () => {
 	test("heredoc bodies are not assumed safe", () => {
 		expectVerdict("cat <<EOF", "confirm");
 	});
+
+	test("heredoc bodies are data, not commands", () => {
+		// A redirection or a mutating command inside the body must not block.
+		expectVerdict("cat <<'EOF'\n> /etc/passwd\nEOF", "confirm");
+		expectVerdict("rg x <<'EOF'\nrm -rf /\nEOF", "confirm");
+		expectVerdict("cat <<EOF\nhello world\nEOF", "confirm");
+		expectVerdict("cat <<-EOF\n\thello\n\tEOF", "confirm");
+	});
+
+	test("unterminated heredoc bodies never allow", () => {
+		expectVerdict("cat <<'EOF'\nunterminated body\n> /etc/passwd", "confirm");
+		expectVerdict("cat <<EOF\nhello", "confirm");
+	});
+
+	test("redirections and chains after the heredoc terminator still apply", () => {
+		expectVerdict("cat x <<'EOF'\nbody\nEOF\n> out.txt", "block");
+		expectVerdict("ls <<'EOF'\nx\nEOF\n&& rm f", "block");
+		expectVerdict("cat <<'EOF'\nline1\nEOF\nrg ok src", "confirm");
+	});
 });
 
 describe("unparseable input", () => {

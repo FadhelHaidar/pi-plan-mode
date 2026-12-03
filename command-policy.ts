@@ -227,6 +227,24 @@ function scanCommand(command: string): Scan {
 		return started ? { text, end: cursor } : null;
 	}
 
+	/**
+	 * Skip a heredoc body. The body is data, not commands: it must not be scanned for
+	 * redirections, chains, or mutating commands. A missing terminator means the command
+	 * is incomplete, so the caller confirms instead of allowing it.
+	 */
+	function skipHeredocBody(delimiter: string, from: number): number {
+		let cursor = from;
+		while (cursor < command.length) {
+			const lineEnd = command.indexOf("\n", cursor);
+			const end = lineEnd === -1 ? command.length : lineEnd;
+			const line = command.slice(cursor, end).replace(/^\t+/, "");
+			if (line === delimiter) return end;
+			cursor = lineEnd === -1 ? command.length : lineEnd + 1;
+		}
+		needsConfirm = true;
+		return command.length;
+	}
+
 	function skipSpaces(from: number): number {
 		let cursor = from;
 		while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t" || command[cursor] === "\r")) {
@@ -392,9 +410,11 @@ function scanCommand(command: string): Scan {
 			dropFdPrefix();
 
 			let cursor = index + 1;
+			let heredoc = false;
 			if (command[cursor] === "<") {
 				// Heredoc/herestring bodies are not parsed by this classifier.
 				needsConfirm = true;
+				heredoc = command[cursor + 1] !== "<";
 				cursor += 1;
 				if (command[cursor] === "<") cursor += 1;
 			} else if (command[cursor] === ">") {
@@ -404,6 +424,10 @@ function scanCommand(command: string): Scan {
 			}
 			const target = readWord(skipSpaces(cursor));
 			index = target === null ? skipSpaces(cursor) : target.end;
+			if (heredoc && target !== null) {
+				// `<<-` strips leading tabs from body lines and the delimiter.
+				index = skipHeredocBody(target.text, command[index] === "\n" ? index + 1 : index);
+			}
 			continue;
 		}
 
