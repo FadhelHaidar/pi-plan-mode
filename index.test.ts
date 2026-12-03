@@ -25,11 +25,30 @@ type HarnessState = {
 	setActiveToolsCalls: number;
 };
 
+/** The subset of Pi's theme the badge uses. */
+type MockTheme = { fg: (color: string, text: string) => string };
+
+/** Colors are dropped so status assertions stay readable; the color tests record `fg` instead. */
+const PLAIN_THEME: MockTheme = { fg: (_color, text) => text };
+
+function recordingTheme(): { theme: MockTheme; calls: Array<[string, string]> } {
+	const calls: Array<[string, string]> = [];
+	return {
+		theme: {
+			fg: (color, text) => {
+				calls.push([color, text]);
+				return text;
+			},
+		},
+		calls,
+	};
+}
+
 function planEntry(enabled: unknown): BranchEntry {
 	return { type: "custom", customType: "plan-mode", data: { enabled } };
 }
 
-function createHarness() {
+function createHarness(theme: MockTheme = PLAIN_THEME) {
 	const handlers = new Map<string, AnyHandler>();
 	const commands = new Map<string, CommandHandler>();
 	const shortcuts = new Map<string, ShortcutHandler>();
@@ -74,6 +93,7 @@ function createHarness() {
 		return {
 			cwd: "/proj",
 			ui: {
+				theme,
 				setStatus(key: string, text: string | undefined) {
 					statuses.push({ key, text });
 				},
@@ -136,8 +156,8 @@ function createHarness() {
 type Harness = ReturnType<typeof createHarness>;
 
 /** Build a started extension plus the contexts it needs. */
-function setup(branch: BranchEntry[] = []): Harness {
-	const harness = createHarness();
+function setup(branch: BranchEntry[] = [], theme: MockTheme = PLAIN_THEME): Harness {
+	const harness = createHarness(theme);
 	harness.state.branch = branch;
 	planModeExtension(harness.pi);
 	return harness;
@@ -146,7 +166,7 @@ function setup(branch: BranchEntry[] = []): Harness {
 async function startEnabled(): Promise<Harness> {
 	const harness = setup([planEntry(true)]);
 	await harness.fire("session_start");
-	expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+	expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan" });
 	return harness;
 }
 
@@ -170,7 +190,7 @@ describe("registration", () => {
 		const harness = setup();
 
 		await harness.runCommand();
-		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan" });
 
 		await harness.runShortcut();
 		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
@@ -188,7 +208,7 @@ describe("idle toggles", () => {
 
 		await harness.runCommand();
 
-		expect(harness.statuses).toEqual([{ key: "plan-mode", text: "⏸ PLAN" }]);
+		expect(harness.statuses).toEqual([{ key: "plan-mode", text: "⏸ plan" }]);
 		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: true } }]);
 	});
 
@@ -214,7 +234,7 @@ describe("restore", () => {
 
 		await harness.fire("session_start");
 
-		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan" });
 		expect(harness.state.branchReads).toBe(1);
 		expect(harness.state.entryReads).toBe(0);
 	});
@@ -273,12 +293,12 @@ describe("mid-run toggles", () => {
 		await harness.runCommand();
 
 		expect(harness.appended).toEqual([]);
-		expect(harness.statuses).toEqual([]);
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "plan → on" });
 
 		await harness.fire("agent_end");
 
 		expect(harness.appended).toEqual([{ customType: "plan-mode", data: { enabled: true } }]);
-		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan" });
 	});
 
 	test("a queued disable applies at agent_end", async () => {
@@ -286,7 +306,7 @@ describe("mid-run toggles", () => {
 
 		await harness.fire("agent_start");
 		await harness.runCommand();
-		expect(harness.statuses.at(-1)).toEqual({ key: "plan-mode", text: "⏸ PLAN" });
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan → off" });
 
 		await harness.fire("agent_end");
 
@@ -303,7 +323,19 @@ describe("mid-run toggles", () => {
 		await harness.fire("agent_end");
 
 		expect(harness.appended).toEqual([]);
-		expect(harness.statuses).toEqual([]);
+		expect(harness.statuses.map((status) => status.text)).toEqual([undefined, "plan → on", undefined]);
+	});
+
+	test("a queued toggle shows the pending intent at once", async () => {
+		const harness = await startEnabled();
+
+		await harness.fire("agent_start");
+		await harness.runCommand();
+
+		// The guard keeps blocking until the run ends; only the badge shows the intent.
+		expect(await toolCall(harness, "write")).toMatchObject({ block: true });
+		expect(harness.appended).toEqual([]);
+		expect(harness.lastStatus()?.text).toBe("⏸ plan → off");
 	});
 
 	test("the guard keeps its current value for the rest of the run", async () => {
@@ -315,6 +347,53 @@ describe("mid-run toggles", () => {
 
 		expect(blocked).toBeUndefined();
 		expect(harness.appended).toEqual([]);
+	});
+});
+
+describe("footer badge", () => {
+	test("paints the active badge with the warning color", async () => {
+		const { theme, calls } = recordingTheme();
+		const harness = setup([planEntry(true)], theme);
+
+		await harness.fire("session_start");
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: "⏸ plan" });
+		expect(calls).toContainEqual(["warning", "⏸ plan"]);
+	});
+
+	test("paints a queued toggle as a dim arrow", async () => {
+		const { theme, calls } = recordingTheme();
+		const harness = setup([planEntry(true)], theme);
+
+		await harness.fire("session_start");
+		await harness.fire("agent_start");
+		await harness.runCommand(); // queued disable
+
+		expect(harness.lastStatus()?.text).toBe("⏸ plan → off");
+		expect(calls).toContainEqual(["dim", " → off"]);
+	});
+
+	test("keeps the glyph off a queued enable and mutes the word", async () => {
+		const { theme, calls } = recordingTheme();
+		const harness = setup([], theme);
+
+		await harness.fire("session_start");
+		await harness.fire("agent_start");
+		await harness.runCommand(); // queued enable
+
+		expect(harness.lastStatus()?.text).toBe("plan → on");
+		expect(calls).toContainEqual(["muted", "plan"]);
+		expect(calls).toContainEqual(["dim", " → on"]);
+	});
+
+	test("cancelling a queued enable clears the badge again", async () => {
+		const harness = setup();
+
+		await harness.fire("agent_start");
+		await harness.runCommand();
+		await harness.runShortcut();
+
+		expect(harness.lastStatus()).toEqual({ key: "plan-mode", text: undefined });
 	});
 });
 

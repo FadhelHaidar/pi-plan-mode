@@ -8,7 +8,7 @@
  * ordinary Pi untouched.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -17,7 +17,20 @@ import { classifyCommand } from "./command-policy.ts";
 /** Footer status key; also the custom session entry type that persists the mode. */
 const PLAN_MODE_KEY = "plan-mode";
 
-const BADGE = "⏸ PLAN";
+/** Footer badge word; lowercase to sit with the footer's other labels. */
+const BADGE_WORD = "plan";
+
+/**
+ * Footer badge. `setStatus` takes a string, so the theme is resolved here and the footer caches
+ * the result: a live theme switch only repaints on the next refresh (see the agent_start handler).
+ */
+function formatBadge(theme: Theme, enabled: boolean, pending: boolean | undefined): string {
+	const current = enabled
+		? theme.fg("warning", `⏸ ${BADGE_WORD}`) // active
+		: theme.fg("muted", BADGE_WORD); // off, a queued enable is pending
+	if (pending === undefined) return current;
+	return current + theme.fg("dim", ` → ${pending ? "on" : "off"}`);
+}
 
 /**
  * Static plan-mode protocol, installed once and never mutated afterwards.
@@ -125,7 +138,12 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 	let lastSignalledEnabled: boolean | undefined;
 
 	function refreshBadge(ctx: ExtensionContext): void {
-		ctx.ui.setStatus(PLAN_MODE_KEY, enabled ? BADGE : undefined);
+		// Off with nothing queued shows nothing, as before.
+		if (!enabled && queuedEnabled === undefined) {
+			ctx.ui.setStatus(PLAN_MODE_KEY, undefined);
+			return;
+		}
+		ctx.ui.setStatus(PLAN_MODE_KEY, formatBadge(ctx.ui.theme, enabled, queuedEnabled));
 	}
 
 	/** Apply an enabled state: it is the only persisted fact about the mode. */
@@ -162,9 +180,11 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 
 	function toggle(ctx: ExtensionContext): void {
 		if (agentActive) {
-			// Mid-run toggles stay silent: no guard, badge, or prompt change until agent_end.
+			// A mid-run toggle only repaints the badge with the pending intent; the guard, the
+			// persisted state, and the prompt still change at agent_end.
 			const next = !(queuedEnabled ?? enabled);
 			queuedEnabled = next === enabled ? undefined : next;
+			refreshBadge(ctx); // show the intent now; agent_end applies it and repaints
 			return;
 		}
 		applyEnabled(ctx, !enabled);
@@ -192,8 +212,9 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 		restore(ctx);
 	});
 
-	pi.on("agent_start", async () => {
+	pi.on("agent_start", async (_event, ctx) => {
 		agentActive = true;
+		refreshBadge(ctx); // repaint in case the theme changed between runs
 	});
 
 	pi.on("agent_end", async (_event, ctx) => {

@@ -21,7 +21,7 @@ pi remove npm:@fadhelhaidar/pi-plannotator-compact   # or comment it out of sett
 
 Reinstall it afterwards if you want it back.
 
-When Plan Mode is on, the footer shows `⏸ PLAN`. The badge disappears when the mode is off.
+While Plan Mode is on, the footer shows `⏸ plan` in the warning color; the badge is cleared when the mode is off. A toggle pressed during a run shows the pending intent first (`⏸ plan → off`, or `plan → on` when the mode is off) and snaps to the applied state when the run ends.
 
 ## What Plan Mode does
 

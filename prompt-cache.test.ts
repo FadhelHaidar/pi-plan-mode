@@ -60,7 +60,7 @@ function setup(): Harness {
 	const ctx = {
 		cwd: "/proj",
 		hasUI: true,
-		ui: { setStatus() {} },
+		ui: { setStatus() {}, theme: { fg: (_color: string, text: string) => text } },
 		sessionManager: { getBranch: () => [] },
 	} as unknown as ExtensionContext;
 
