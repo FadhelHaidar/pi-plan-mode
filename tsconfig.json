@@ -11,5 +11,5 @@
     "moduleDetection": "force",
     "skipLibCheck": true
   },
-  "include": ["index.ts", "command-policy.ts", "index.test.ts", "command-policy.test.ts"]
+  "include": ["src"]
 }

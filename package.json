@@ -5,8 +5,9 @@
   "type": "module",
   "license": "MIT",
   "keywords": ["pi-package"],
+  "files": ["src/index.ts", "src/command-policy.ts"],
   "pi": {
-    "extensions": ["./index.ts"]
+    "extensions": ["./src/index.ts"]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
