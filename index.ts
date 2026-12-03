@@ -9,6 +9,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import { classifyCommand } from "./command-policy.ts";
@@ -33,18 +34,46 @@ export const PLAN_MODE_TEXT = `Plan Mode is active. You are planning, not implem
  * the resolved path, not the raw argument, so `plans/../src/x.ts`, an absolute path outside
  * the project, or a `plans` symlink pointing elsewhere cannot escape it.
  */
+/**
+ * Resolve symlinks where the filesystem allows it. `resolve()` is purely lexical, so a
+ * `plans` directory that is itself a symlink to /etc would otherwise pass containment.
+ * A not-yet-created plans/ has nothing to canonicalize, so fall back to the lexical path.
+ */
+function canonicalize(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
 export function isPlanDocumentPath(cwd: string, inputPath: unknown): boolean {
 	if (typeof cwd !== "string" || cwd === "") return false;
 	if (typeof inputPath !== "string" || inputPath.trim() === "") return false;
 	if (!inputPath.toLowerCase().endsWith(".md")) return false;
 
 	const absolute = isAbsolute(inputPath) ? resolve(inputPath) : resolve(cwd, inputPath);
-	const plansRoot = resolve(cwd, "plans");
-	const rel = relative(plansRoot, absolute);
+	const filename = absolute.split(sep).pop() ?? "";
+
+	// The project root is the trust anchor. Canonicalize it and the plans/ directory
+	// independently, then require plans/ to really be a direct child of the project:
+	// canonicalizing both sides of the containment check would make a symlinked plans/
+	// compare equal to its own target and pass.
+	const projectRoot = canonicalize(resolve(cwd));
+	const plansRoot = canonicalize(resolve(cwd, "plans"));
+	if (relative(projectRoot, plansRoot) !== "plans") return false;
+
+	// Canonicalize the target's parent, not the file: the plan document may not exist yet.
+	const parent = canonicalize(resolve(absolute, ".."));
+	const rel = relative(plansRoot, resolve(parent, filename));
 
 	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
 	// Only direct children of plans/, not nested directories.
 	if (rel.includes(sep) || rel.includes("/")) return false;
+
+	// An existing plan file may itself be a symlink pointing outside plans/.
+	if (canonicalize(absolute) !== resolve(plansRoot, filename)) return false;
+
 	return true;
 }
 
