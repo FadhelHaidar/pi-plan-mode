@@ -7,9 +7,12 @@
  * filesystem—file-writing redirections and known mutating commands—and `allow` is for
  * everything else, including commands this parser does not recognize.
  *
- * The scanner is quote-aware for two reasons: `rg "a > b" src` must not look like a
- * redirect, and only top-level shell operators split a chain into segments. Shell
- * constructs whose body is data, such as heredocs, are skipped rather than scanned.
+ * Two consequences shape the scanner. Because unknown commands are allowed, anything that
+ * *hides* a command from it is a bypass: command substitution, backticks, process
+ * substitution, subshells, and wrapper programs (`sudo rm`) all execute something the
+ * outer word list does not name. Those are unwrapped and their inner text is classified
+ * recursively, with a depth cap. Because a heredoc body is data, it is skipped—but only
+ * from the next line, so a redirect on the delimiter's own line is still seen.
  */
 
 type Verdict = "allow" | "block";
@@ -19,7 +22,58 @@ type Scan = {
 	segments: string[][];
 	/** Set when a redirection writes to a real file path. */
 	blocked: string | undefined;
+	/** Set when the text nests deeper than the parser follows. */
+	unparseable: boolean;
 };
+
+/** Recursion limit for nested substitution and subshell text. */
+const MAX_DEPTH = 6;
+
+/** Programs that run the command that follows them. */
+const WRAPPERS = new Set([
+	"sudo",
+	"doas",
+	"env",
+	"nohup",
+	"xargs",
+	"command",
+	"time",
+	"nice",
+	"exec",
+	"stdbuf",
+	"timeout",
+	"builtin",
+]);
+
+/** Flags of those wrappers that consume the next word, so it is not mistaken for the command. */
+const WRAPPER_VALUE_FLAGS = new Set([
+	"-u",
+	"--user",
+	"-g",
+	"--group",
+	"-p",
+	"--prompt",
+	"-C",
+	"--chdir",
+	"-S",
+	"--split-string",
+	"-n",
+	"--max-args",
+	"-I",
+	"--replace",
+	"-P",
+	"--max-procs",
+	"-L",
+	"--max-lines",
+	"-s",
+	"--max-chars",
+	"-E",
+	"--eof",
+	"-d",
+	"--delimiter",
+	"-a",
+	"--arg-file",
+]);
 
 const BLOCKED_COMMANDS = new Set([
 	"rm",
@@ -140,19 +194,132 @@ function classifyGit(args: string[]): Verdict {
 	return "allow";
 }
 
+/** `/usr/bin/rm` must classify as `rm`; a wrapper's absolute path must not hide it. */
+function commandName(word: string): string {
+	const base = word.split("/").pop() ?? word;
+	return base;
+}
+
+/**
+ * Drop leading `VAR=value` assignments and wrapper programs, so `sudo -u root rm` and
+ * `FOO=1 rm` classify as `rm`. Returns whether a wrapper was removed, in which case the
+ * remaining words are also scanned for a blocked command name: `sudo -u root rm` leaves
+ * `root` first, and only the scan finds the `rm` that actually runs.
+ */
+function stripPrefixes(words: string[]): { words: string[]; unwrapped: boolean } {
+	let rest = [...words];
+	let unwrapped = false;
+
+	for (;;) {
+		const head = rest[0];
+		if (head === undefined) break;
+
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) {
+			rest = rest.slice(1);
+			continue;
+		}
+
+		if (!WRAPPERS.has(commandName(head))) break;
+		unwrapped = true;
+		rest = rest.slice(1);
+
+		// Skip the wrapper's own flags, including flags that take a value.
+		while (rest[0] !== undefined && rest[0].startsWith("-")) {
+			const flag = rest[0];
+			rest = rest.slice(1);
+			if (WRAPPER_VALUE_FLAGS.has(flag) && rest[0] !== undefined) rest = rest.slice(1);
+		}
+
+		// `env VAR=val cmd` and `timeout 5 cmd` put a non-flag before the command.
+		while (rest[0] !== undefined && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0]) || /^[\d.]+[smhd]?$/.test(rest[0]))) {
+			rest = rest.slice(1);
+		}
+	}
+
+	return { words: rest, unwrapped };
+}
+
 function classifySegment(words: string[]): Verdict {
-	const name = words[0];
+	const { words: stripped, unwrapped } = stripPrefixes(words);
+
+	// A wrapper runs its trailing command, but its arguments may not start with it
+	// (`sudo -u root rm`), so look for a blocked name anywhere in the remainder.
+	if (unwrapped && stripped.some((word) => BLOCKED_COMMANDS.has(commandName(word)))) return "block";
+
+	const name = stripped[0];
 	if (name === undefined) return "allow";
 
-	const args = words.slice(1);
-	if (BLOCKED_COMMANDS.has(name)) return "block";
-	if (name === "git") return classifyGit(args);
-	if (name === "sed") return args.some(isSedInPlaceFlag) ? "block" : "allow";
-	if (name === "find" && args.some(isFindMutationFlag)) return "block";
-	if (name === "fd" && args.some(isFdExecFlag)) return "block";
-	if (name === "rg" && args.some(isRgPreFlag)) return "block";
+	const args = stripped.slice(1);
+	const command = commandName(name);
+	if (BLOCKED_COMMANDS.has(command)) return "block";
+	if (command === "git") return classifyGit(args);
+	if (command === "sed") return args.some(isSedInPlaceFlag) ? "block" : "allow";
+	if (command === "find" && args.some(isFindMutationFlag)) return "block";
+	if (command === "fd" && args.some(isFdExecFlag)) return "block";
+	if (command === "rg" && args.some(isRgPreFlag)) return "block";
 
 	return "allow";
+}
+
+/**
+ * Read a balanced `(...)` starting at `start`, respecting quotes and nesting.
+ * Returns null when the group never closes, which the caller treats as unparseable.
+ */
+function extractParens(command: string, start: number): { inner: string; end: number } | null {
+	let depth = 0;
+	let index = start;
+	let quote: "'" | '"' | null = null;
+
+	while (index < command.length) {
+		const char = command[index];
+
+		if (quote !== null) {
+			if (char === "\\") {
+				index += 2;
+				continue;
+			}
+			if (char === quote) quote = null;
+			index += 1;
+			continue;
+		}
+
+		if (char === "'" || char === '"') {
+			quote = char;
+			index += 1;
+			continue;
+		}
+
+		if (char === "(") {
+			depth += 1;
+			index += 1;
+			continue;
+		}
+
+		if (char === ")") {
+			depth -= 1;
+			if (depth === 0) return { inner: command.slice(start + 1, index), end: index + 1 };
+			index += 1;
+			continue;
+		}
+
+		index += 1;
+	}
+
+	return null;
+}
+
+/** Read text between a pair of backticks starting at `start`. */
+function extractBackticks(command: string, start: number): { inner: string; end: number } | null {
+	let index = start + 1;
+	while (index < command.length) {
+		if (command[index] === "\\") {
+			index += 2;
+			continue;
+		}
+		if (command[index] === "`") return { inner: command.slice(start + 1, index), end: index + 1 };
+		index += 1;
+	}
+	return null;
 }
 
 /**
@@ -165,6 +332,9 @@ function scanCommand(command: string): Scan {
 	let word: string | null = null;
 	let quote: "'" | '"' | null = null;
 	let blocked: string | undefined;
+	let unparseable = false;
+	/** Heredoc delimiters seen on the current line, whose bodies start at the next newline. */
+	const pendingHeredocs: string[] = [];
 
 	function startWord(): void {
 		if (word === null) word = "";
@@ -281,6 +451,21 @@ function scanCommand(command: string): Scan {
 		return command.length;
 	}
 
+	/**
+	 * Classify text that runs as its own command — inside `$( )`, backticks, `<( )`, `>( )`,
+	 * or a subshell. Depth-capped: text nested deeper than the cap, or a group that never
+	 * closes, makes the whole command unparseable rather than silently allowed.
+	 */
+	function classifyHidden(inner: string, depth: number): void {
+		if (inner.trim() === "") return;
+		if (depth >= MAX_DEPTH) {
+			unparseable = true;
+			return;
+		}
+		const verdict = classifyCommandAtDepth(inner, depth + 1);
+		if (verdict === "block") blocked = `hidden command "${inner.trim()}" writes to the filesystem`;
+	}
+
 	/** Consume a file-writing redirection; `/dev/null` discards output instead of creating a file. */
 	function readWriteTarget(operator: string, from: number): number {
 		const target = readWord(skipSpaces(from));
@@ -317,6 +502,29 @@ function scanCommand(command: string): Scan {
 				index += 2;
 				continue;
 			}
+			// Command and process substitution still run inside a double-quoted string.
+			if (char === "$" && command[index + 1] === "(" && command[index + 2] !== "(") {
+				const group = extractParens(command, index + 1);
+				if (group === null) {
+					unparseable = true;
+					index = command.length;
+					continue;
+				}
+				classifyHidden(group.inner, 0);
+				index = group.end;
+				continue;
+			}
+			if (char === "`") {
+				const tick = extractBackticks(command, index);
+				if (tick === null) {
+					unparseable = true;
+					index = command.length;
+					continue;
+				}
+				classifyHidden(tick.inner, 0);
+				index = tick.end;
+				continue;
+			}
 			pushChar(char);
 			index += 1;
 			continue;
@@ -332,6 +540,50 @@ function scanCommand(command: string): Scan {
 			continue;
 		}
 
+		// `$((...))` is arithmetic: consume it without classifying, since it names no command.
+		if (char === "$" && command[index + 1] === "(" && command[index + 2] === "(") {
+			const group = extractParens(command, index + 2);
+			if (group === null) {
+				unparseable = true;
+				index = command.length;
+				continue;
+			}
+			index = group.end;
+			continue;
+		}
+
+		if (char === "$" && command[index + 1] === "(") {
+			const group = extractParens(command, index + 1);
+			if (group === null) {
+				unparseable = true;
+				index = command.length;
+				continue;
+			}
+			classifyHidden(group.inner, 0);
+			index = group.end;
+			continue;
+		}
+
+		if (char === "`") {
+			const tick = extractBackticks(command, index);
+			if (tick === null) {
+				unparseable = true;
+				index = command.length;
+				continue;
+			}
+			classifyHidden(tick.inner, 0);
+			index = tick.end;
+			continue;
+		}
+
+		// A subshell runs its contents; treat the parentheses as segment boundaries so
+		// `(rm -rf /)` classifies as `rm -rf /` and `(cd sub && ls)` as its two commands.
+		if (char === "(" || char === ")" || char === "{" || char === "}") {
+			endSegment();
+			index += 1;
+			continue;
+		}
+
 		if (char === "'" || char === '"') {
 			startWord();
 			quote = char;
@@ -339,7 +591,15 @@ function scanCommand(command: string): Scan {
 			continue;
 		}
 
-		if (char === "\n" || char === ";") {
+		if (char === "\n") {
+			endSegment();
+			index += 1;
+			const delimiter = pendingHeredocs.shift();
+			if (delimiter !== undefined) index = skipHeredocBody(delimiter, index);
+			continue;
+		}
+
+		if (char === ";") {
 			endSegment();
 			index += 1;
 			continue;
@@ -371,11 +631,30 @@ function scanCommand(command: string): Scan {
 		}
 
 		if (char === ">") {
+			// `>(cmd)` is process substitution: it runs a command, not a redirect.
+			if (command[index + 1] === "(") {
+				const group = extractParens(command, index + 1);
+				if (group === null) {
+					unparseable = true;
+					index = command.length;
+					continue;
+				}
+				classifyHidden(group.inner, 0);
+				index = group.end;
+				continue;
+			}
+
 			dropFdPrefix();
 
 			if (command[index + 1] === "&") {
-				// fd-to-fd duplication (`2>&1`, `>&2`, `>&-`) writes to a stream, not a file.
+				// `2>&1`, `>&2`, `>&-` duplicate a descriptor. `>& file` redirects both
+				// streams into a file, so it is a write unless a descriptor follows the `&`.
 				let cursor = index + 2;
+				const descriptor = command[cursor];
+				if (descriptor === undefined || !/[0-9-]/.test(descriptor)) {
+					index = readWriteTarget(">&", cursor);
+					continue;
+				}
 				while (cursor < command.length && /[0-9-]/.test(command[cursor])) cursor += 1;
 				index = cursor;
 				continue;
@@ -395,6 +674,19 @@ function scanCommand(command: string): Scan {
 		}
 
 		if (char === "<") {
+			// `<(cmd)` is process substitution: it runs a command, not an input redirect.
+			if (command[index + 1] === "(") {
+				const group = extractParens(command, index + 1);
+				if (group === null) {
+					unparseable = true;
+					index = command.length;
+					continue;
+				}
+				classifyHidden(group.inner, 0);
+				index = group.end;
+				continue;
+			}
+
 			dropFdPrefix();
 
 			let cursor = index + 1;
@@ -403,6 +695,8 @@ function scanCommand(command: string): Scan {
 				heredoc = command[cursor + 1] !== "<";
 				cursor += 1;
 				if (command[cursor] === "<") cursor += 1;
+				// `<<-EOF` strips leading tabs; the delimiter is `EOF`, not `-EOF`.
+				if (heredoc && command[cursor] === "-") cursor += 1;
 			} else if (command[cursor] === ">") {
 				// `<>` opens a file for reading and writing.
 				cursor += 1;
@@ -412,8 +706,8 @@ function scanCommand(command: string): Scan {
 			const target = readWord(skipSpaces(cursor));
 			index = target === null ? skipSpaces(cursor) : target.end;
 			if (heredoc && target !== null) {
-				// `<<-` strips leading tabs from body lines and the delimiter.
-				index = skipHeredocBody(target.text, command[index] === "\n" ? index + 1 : index);
+				// The body starts on the next line, so a redirect on this line is still scanned.
+				pendingHeredocs.push(target.text);
 			}
 			continue;
 		}
@@ -423,7 +717,7 @@ function scanCommand(command: string): Scan {
 	}
 
 	endSegment();
-	return { segments, blocked };
+	return { segments, blocked, unparseable };
 }
 
 /**
@@ -433,13 +727,18 @@ function scanCommand(command: string): Scan {
  * already chosen Pi's approval mode, so asking again here would add friction without
  * adding safety. Unknown syntax is never a reason to block.
  */
-export function classifyCommand(cmd: string): Verdict {
-	const { segments, blocked } = scanCommand(cmd);
+function classifyCommandAtDepth(cmd: string, depth: number): Verdict {
+	const { segments, blocked, unparseable } = scanCommand(cmd);
 	if (blocked !== undefined) return "block";
+	if (unparseable) return "block";
 
 	for (const words of segments) {
 		if (classifySegment(words) === "block") return "block";
 	}
 
 	return "allow";
+}
+
+export function classifyCommand(cmd: string): Verdict {
+	return classifyCommandAtDepth(cmd, 0);
 }

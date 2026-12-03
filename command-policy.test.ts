@@ -209,3 +209,84 @@ describe("heredocs", () => {
 		expectVerdict("cat <<EOF\nhello", "allow");
 	});
 });
+
+describe("hidden command text is classified, not skipped", () => {
+	test("command substitution, backticks, and subshells cannot hide a write", () => {
+		expectVerdict("ls $(rm -rf /)", "block");
+		expectVerdict("echo `rm -rf /`", "block");
+		expectVerdict("(rm -rf /)", "block");
+		expectVerdict('echo "$(rm -rf /)"', "block");
+		expectVerdict("ls $(cat a > b)", "block");
+	});
+
+	test("process substitution executes its command", () => {
+		expectVerdict("cat >(/usr/bin/rm -rf /tmp/x)", "block");
+		expectVerdict("diff <(rm -rf /) <(ls)", "block");
+	});
+
+	test("read-only substitution stays allowed", () => {
+		expectVerdict("git diff $(git merge-base main HEAD)", "allow");
+		expectVerdict("diff <(git show a) <(git show b)", "allow");
+		expectVerdict("(cd sub && bun test)", "allow");
+		expectVerdict("ls $(pwd)", "allow");
+		expectVerdict("echo $((1 + 2))", "allow");
+	});
+
+	test("unclosed substitution is refused rather than allowed", () => {
+		expectVerdict("ls $(rm -rf /", "block");
+		expectVerdict("echo `rm -rf /", "block");
+	});
+});
+
+describe("wrapper programs cannot launder a blocked command", () => {
+	test("wrappers are unwrapped", () => {
+		expectVerdict("sudo rm -rf /", "block");
+		expectVerdict("doas rm f", "block");
+		expectVerdict("env rm -rf /", "block");
+		expectVerdict("nohup rm f", "block");
+		expectVerdict("xargs rm", "block");
+		expectVerdict("command rm f", "block");
+		expectVerdict("time rm f", "block");
+		expectVerdict("nice -n 5 rm f", "block");
+	});
+
+	test("a wrapper's value flag cannot hide the command", () => {
+		expectVerdict("sudo -u root rm f", "block");
+		expectVerdict("env -u FOO rm f", "block");
+		expectVerdict("xargs -n 1 rm", "block");
+	});
+
+	test("absolute paths and assignments are reduced to the command name", () => {
+		expectVerdict("/usr/bin/rm f", "block");
+		expectVerdict("FOO=1 rm f", "block");
+		expectVerdict("FOO=1 BAR=2 git status", "allow");
+	});
+
+	test("read-only wrappers still allow", () => {
+		expectVerdict("xargs -n1 echo", "allow");
+		expectVerdict("time ls", "allow");
+		expectVerdict("nice -n 5 ls", "allow");
+		expectVerdict("sudo -u root ls", "allow");
+	});
+});
+
+describe("redirect edge cases", () => {
+	test("old-style >& to a file writes, to a descriptor it does not", () => {
+		expectVerdict("ls >& out.txt", "block");
+		expectVerdict("ls >&/tmp/out", "block");
+		expectVerdict("ls >&2", "allow");
+		expectVerdict("ls 2>&1", "allow");
+		expectVerdict("ls >&-", "allow");
+	});
+
+	test("a redirect on the heredoc delimiter's own line is still scanned", () => {
+		expectVerdict("cat <<'EOF' > out.txt", "block");
+		expectVerdict("cat <<-EOF > out.txt", "block");
+		expectVerdict("cat <<'EOF'\nbody\nEOF", "allow");
+	});
+
+	test("<<- strips tabs and finds the right terminator", () => {
+		expectVerdict("cat <<-EOF\n\tbody\n\tEOF\n> out.txt", "block");
+		expectVerdict("cat <<-EOF\nbody\nEOF", "allow");
+	});
+});

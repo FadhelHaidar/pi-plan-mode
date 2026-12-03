@@ -9,8 +9,8 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { classifyCommand } from "./command-policy.ts";
 
@@ -59,15 +59,32 @@ function planModeStatusMessage(enabled: boolean): string {
  * the project, or a `plans` symlink pointing elsewhere cannot escape it.
  */
 /**
- * Resolve symlinks where the filesystem allows it. `resolve()` is purely lexical, so a
- * `plans` directory that is itself a symlink to /etc would otherwise pass containment.
- * A not-yet-created plans/ has nothing to canonicalize, so fall back to the lexical path.
+ * Resolve symlinks for a path that may not exist yet: canonicalize the deepest existing
+ * ancestor and re-append the rest lexically. `realpathSync` alone throws on a missing
+ * component, and a lexical fallback would let a dangling symlink pass containment.
  */
-function canonicalize(path: string): string {
+function canonicalizeDeepestExisting(path: string): string {
+	let current = path;
+	const missing: string[] = [];
+
+	for (;;) {
+		try {
+			return resolve(realpathSync(current), ...missing.reverse());
+		} catch {
+			const parent = dirname(current);
+			if (parent === current) return path;
+			missing.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+/** True only for an existing symlink, including a dangling one. */
+function isSymlink(path: string): boolean {
 	try {
-		return realpathSync(path);
+		return lstatSync(path).isSymbolicLink();
 	} catch {
-		return path;
+		return false;
 	}
 }
 
@@ -79,24 +96,23 @@ export function isPlanDocumentPath(cwd: string, inputPath: unknown): boolean {
 	const absolute = isAbsolute(inputPath) ? resolve(inputPath) : resolve(cwd, inputPath);
 	const filename = absolute.split(sep).pop() ?? "";
 
-	// The project root is the trust anchor. Canonicalize it and the plans/ directory
-	// independently, then require plans/ to really be a direct child of the project:
-	// canonicalizing both sides of the containment check would make a symlinked plans/
-	// compare equal to its own target and pass.
-	const projectRoot = canonicalize(resolve(cwd));
-	const plansRoot = canonicalize(resolve(cwd, "plans"));
+	// No plan document needs to be a symlink, so an existing one—dangling or not—is refused.
+	// Checking lstat rather than realpath is what catches a link to a nonexistent target.
+	if (isSymlink(absolute)) return false;
+
+	// The project root is the trust anchor. Canonicalize it and plans/ independently, then
+	// require plans/ to really be a direct child of the project: canonicalizing both sides
+	// of the containment check would make a symlinked plans/ compare equal to its target.
+	const projectRoot = canonicalizeDeepestExisting(resolve(cwd));
+	const plansRoot = canonicalizeDeepestExisting(resolve(cwd, "plans"));
 	if (relative(projectRoot, plansRoot) !== "plans") return false;
 
-	// Canonicalize the target's parent, not the file: the plan document may not exist yet.
-	const parent = canonicalize(resolve(absolute, ".."));
+	// Resolve the parent, not the file: a new plan document does not exist yet.
+	const parent = canonicalizeDeepestExisting(dirname(absolute));
 	const rel = relative(plansRoot, resolve(parent, filename));
-
 	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
 	// Only direct children of plans/, not nested directories.
 	if (rel.includes(sep) || rel.includes("/")) return false;
-
-	// An existing plan file may itself be a symlink pointing outside plans/.
-	if (canonicalize(absolute) !== resolve(plansRoot, filename)) return false;
 
 	return true;
 }
