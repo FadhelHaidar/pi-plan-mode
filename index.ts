@@ -2,7 +2,7 @@
  * Plan Mode extension for Pi.
  *
  * A compact read-only planning mode: a footer badge, a `/plan` command plus a
- * `shift+tab` shortcut, a `plan_mode` system-prompt section, and a two-layer tool guard
+ * `alt+p` shortcut, a `plan_mode` system-prompt section, and a two-layer tool guard
  * (write/edit blocked, bash classified). Toggling never changes the active tool list, so
  * the prompt cache is preserved; leaving the mode removes the section again and leaves
  * ordinary Pi untouched.
@@ -80,7 +80,7 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.registerShortcut("shift+tab", {
+	pi.registerShortcut("alt+p", {
 		description: "Toggle Plan Mode",
 		handler: (ctx) => {
 			toggle(ctx);

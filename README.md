@@ -9,9 +9,17 @@ Plan Mode lets the agent explore and plan with read-only safeguards. Turn it off
 ## Usage
 
 - `/plan` — toggle Plan Mode.
-- `shift+tab` — the same toggle as a shortcut.
+- `alt+p` — the same toggle as a shortcut.
 
-While loaded, this extension claims `shift+tab`, so Pi's built-in thinking-level shortcut is replaced. There is no fallback binding for thinking-level cycling; use another keybinding or the `/model` flow instead.
+`shift+tab` is deliberately left alone: it keeps cycling Pi's thinking effort.
+
+**Testing alongside Plannotator:** disable `@fadhelhaidar/pi-plannotator-compact` first. It registers its own plan mode, badge, and tool guard, so both loaded at once will fight over the same state:
+
+```bash
+pi remove npm:@fadhelhaidar/pi-plannotator-compact   # or comment it out of settings.json packages
+```
+
+Reinstall it afterwards if you want it back.
 
 When Plan Mode is on, the footer shows `⏸ PLAN`. The badge disappears when the mode is off.
 
@@ -34,7 +42,7 @@ Toggling during a run is queued: the guard, badge, and prompt keep their current
 - No todo extraction, progress markers, or task tracker.
 - No custom tools, model switching, or tool-list changes.
 - No interception of MCP or other extension tools; only Pi's built-in `write`, `edit`, and `bash` are guarded.
-- No fallback keybinding for thinking-level cycling.
+- No takeover of `shift+tab`; thinking-effort cycling stays Pi's.
 
 ## Install
 

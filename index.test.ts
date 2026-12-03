@@ -108,7 +108,7 @@ function createHarness() {
 		return await handler("", createContext());
 	}
 
-	async function runShortcut(shortcut = "shift+tab"): Promise<unknown> {
+	async function runShortcut(shortcut = "alt+p"): Promise<unknown> {
 		const handler = shortcuts.get(shortcut);
 		if (handler === undefined) throw new Error(`no shortcut registered: ${shortcut}`);
 		return await handler(createContext());
@@ -151,13 +151,18 @@ function toolCall(harness: Harness, toolName: string, input: Record<string, unkn
 }
 
 describe("registration", () => {
-	test("registers the /plan command and the shift+tab shortcut", () => {
+	test("registers the /plan command and the alt+p shortcut", () => {
 		const harness = setup();
 		expect(harness.commandNames()).toEqual(["plan"]);
-		expect(harness.shortcutNames()).toEqual(["shift+tab"]);
+		expect(harness.shortcutNames()).toEqual(["alt+p"]);
 	});
 
-	test("/plan and shift+tab drive the same toggle", async () => {
+	test("does not claim shift+tab, which cycles thinking effort", () => {
+		const harness = setup();
+		expect(harness.shortcutNames()).not.toContain("shift+tab");
+	});
+
+	test("/plan and alt+p drive the same toggle", async () => {
 		const harness = setup();
 
 		await harness.runCommand();
