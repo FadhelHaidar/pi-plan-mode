@@ -319,48 +319,84 @@ describe("mid-run toggles", () => {
 });
 
 describe("system prompt", () => {
-	test("enabled sets sections.plan_mode and returns undefined", async () => {
+	test("installs the static protocol once and announces state as an appended message", async () => {
 		const harness = await startEnabled();
 		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
 
-		const result = await harness.fire("before_agent_start", event);
+		const result = (await harness.fire("before_agent_start", event)) as {
+			message: { content: string; display: boolean };
+		};
 
-		expect(result).toBeUndefined();
 		expect(event.systemPromptOptions.sections).toEqual({ plan_mode: PLAN_MODE_TEXT });
+		expect(result.message.content).toBe("<plan_mode_status>ACTIVE</plan_mode_status>");
+		expect(result.message.display).toBe(false);
 	});
 
-	test("disabled deletes the section and leaves the rest of the prompt alone", async () => {
+	test("the section is never removed, even when Plan Mode is off", async () => {
 		const harness = setup();
 		const event = {
 			systemPromptOptions: { sections: { plan_mode: "stale", rules: "keep me" } as Record<string, string> },
 		};
 
-		const result = await harness.fire("before_agent_start", event);
+		await harness.fire("before_agent_start", event);
 
-		expect(result).toBeUndefined();
-		expect(event.systemPromptOptions.sections).toEqual({ rules: "keep me" });
+		expect(event.systemPromptOptions.sections.rules).toBe("keep me");
+		expect(event.systemPromptOptions.sections.plan_mode).toBe(PLAN_MODE_TEXT);
 	});
 
-	test("disabling after enabling removes the section again", async () => {
+	test("toggling changes no system prompt content at all", async () => {
 		const harness = setup();
 		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
 
-		await harness.runCommand();
 		await harness.fire("before_agent_start", event);
-		expect(event.systemPromptOptions.sections.plan_mode).toBe(PLAN_MODE_TEXT);
+		const beforeToggle = JSON.stringify(event.systemPromptOptions);
 
 		await harness.runCommand();
 		await harness.fire("before_agent_start", event);
-		expect(event.systemPromptOptions.sections).toEqual({});
+		expect(JSON.stringify(event.systemPromptOptions)).toBe(beforeToggle);
+
+		await harness.runCommand();
+		await harness.fire("before_agent_start", event);
+		expect(JSON.stringify(event.systemPromptOptions)).toBe(beforeToggle);
+	});
+
+	test("steady-state turns append nothing", async () => {
+		const harness = await startEnabled();
+		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+
+		await harness.fire("before_agent_start", event);
+		expect(await harness.fire("before_agent_start", event)).toBeUndefined();
+		expect(await harness.fire("before_agent_start", event)).toBeUndefined();
+	});
+
+	test("disabling announces INACTIVE at the tail", async () => {
+		const harness = await startEnabled();
+		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		await harness.fire("before_agent_start", event);
+
+		await harness.runCommand();
+		const result = (await harness.fire("before_agent_start", event)) as { message: { content: string } };
+
+		expect(result.message.content).toBe("<plan_mode_status>INACTIVE</plan_mode_status>");
+	});
+
+	test("restore re-announces state after a session or branch change", async () => {
+		const harness = await startEnabled();
+		const event = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		await harness.fire("before_agent_start", event);
+		expect(await harness.fire("before_agent_start", event)).toBeUndefined();
+
+		await harness.fire("session_tree");
+		const result = (await harness.fire("before_agent_start", event)) as { message: { content: string } };
+		expect(result.message.content).toBe("<plan_mode_status>ACTIVE</plan_mode_status>");
 	});
 
 	test("creates a missing sections object instead of throwing", async () => {
 		const harness = await startEnabled();
 		const event: { systemPromptOptions: { sections?: Record<string, string> } } = { systemPromptOptions: {} };
 
-		const result = await harness.fire("before_agent_start", event);
+		await harness.fire("before_agent_start", event);
 
-		expect(result).toBeUndefined();
 		expect(event.systemPromptOptions.sections).toEqual({ plan_mode: PLAN_MODE_TEXT });
 	});
 });

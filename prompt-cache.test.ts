@@ -76,26 +76,35 @@ function setup(): Harness {
 	};
 }
 
-describe("prompt cache: the cached prefix survives toggling", () => {
-	test("enabling changes only the plan_mode section, never the existing prompt", async () => {
+describe("prompt cache: the cached prefix survives toggling on every provider", () => {
+	// Pi collapses mid-conversation system messages into the leading prompt, or lifts that
+	// prompt into a provider-specific field (Google systemInstruction, Bedrock system). So
+	// the only safe invariant is that toggling changes NO system prompt content whatsoever.
+	test("enabling and disabling emit no system prompt patch at all", async () => {
 		const harness = setup();
-		const before = buildSystemPromptSections(baseOptions());
+		const installedOptions = baseOptions();
+		await harness.fireBeforeAgentStart(installedOptions);
+		const installed = buildSystemPromptSections(installedOptions);
 
-		await harness.toggle();
-		const options = baseOptions();
-		await harness.fireBeforeAgentStart(options);
-		const after = buildSystemPromptSections(options);
+		for (let i = 0; i < 3; i++) {
+			await harness.toggle();
+			const options = baseOptions();
+			await harness.fireBeforeAgentStart(options);
+			const sections = buildSystemPromptSections(options);
 
-		const patch = diffSystemPromptSections(before, after);
-		expect(Object.keys(patch ?? {})).toEqual(["plan_mode"]);
-
-		// Every pre-existing section is byte-identical, so the leading prompt is untouched.
-		for (const name of Object.keys(before)) {
-			expect(after[name]).toBe(before[name]);
+			// undefined means Pi emits no system message and the head is untouched.
+			expect(diffSystemPromptSections(installed, sections)).toBeUndefined();
+			expect(Object.values(sections).join("\n")).toBe(Object.values(installed).join("\n"));
 		}
 	});
 
-	test("steady-state turns emit no patch at all", async () => {
+	test("the first turn installs the protocol, and it is identical across sessions", () => {
+		const first = buildSystemPromptSections(baseOptions());
+		const second = buildSystemPromptSections(baseOptions());
+		expect(diffSystemPromptSections(first, second)).toBeUndefined();
+	});
+
+	test("steady-state turns never change the prompt", async () => {
 		const harness = setup();
 		await harness.toggle();
 
@@ -107,27 +116,7 @@ describe("prompt cache: the cached prefix survives toggling", () => {
 		await harness.fireBeforeAgentStart(second);
 		const secondSections = buildSystemPromptSections(second);
 
-		// PLAN_MODE_TEXT is constant, so nothing changes between turns and Pi sends no message.
 		expect(diffSystemPromptSections(firstSections, secondSections)).toBeUndefined();
-	});
-
-	test("disabling removes only plan_mode and restores the original prompt exactly", async () => {
-		const harness = setup();
-		const original = buildSystemPromptSections(baseOptions());
-		const originalText = Object.values(original).join("\n");
-
-		await harness.toggle();
-		const onOptions = baseOptions();
-		await harness.fireBeforeAgentStart(onOptions);
-		const onSections = buildSystemPromptSections(onOptions);
-
-		await harness.toggle();
-		const offOptions = baseOptions();
-		await harness.fireBeforeAgentStart(offOptions);
-		const offSections = buildSystemPromptSections(offOptions);
-
-		expect(diffSystemPromptSections(onSections, offSections)).toEqual({ plan_mode: null });
-		expect(Object.values(offSections).join("\n")).toBe(originalText);
 	});
 
 	test("tool declarations are never modified by a toggle", async () => {
