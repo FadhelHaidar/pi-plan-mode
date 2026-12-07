@@ -67,10 +67,12 @@ jobs:
         run: |
           tar -tzf pi-plan-mode.tgz
           tar -tzf pi-plan-mode.tgz | grep -qx package/src/index.ts
+          tar -tzf pi-plan-mode.tgz | grep -qx package/src/shortcut.ts
           tar -tzf pi-plan-mode.tgz | grep -qx package/src/command-policy.ts
           tar -tzf pi-plan-mode.tgz | grep -qx package/src/plan-path.ts
           tar -tzf pi-plan-mode.tgz | grep -qx package/src/prompt.ts
           tar -tzf pi-plan-mode.tgz | grep -qx package/README.md
+          tar -tzf pi-plan-mode.tgz | grep -qx package/LICENSE
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

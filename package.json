@@ -4,6 +4,13 @@
   "description": "Minimal read-only Plan Mode for the Pi coding agent",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FadhelHaidar/pi-plan-mode.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": ["pi-package"],
   "files": [
     "src/index.ts",
